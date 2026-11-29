@@ -1,0 +1,4 @@
+name = "kalshi-analyzer"
+main = "kalshi_orderbook_relay_worker.js"
+compatibility_date = "2026-11-29"
+workers_dev = true
