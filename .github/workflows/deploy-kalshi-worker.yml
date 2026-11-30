@@ -52,7 +52,7 @@ jobs:
         with:
           script: |
             const path = "kalshi-worker-config.js";
-            const content = 'window.KALSHI_PROXY_URL = "' + process.env.WORKER_URL + '";\n';
+            const content = Buffer.from('window.KALSHI_PROXY_URL = "' + process.env.WORKER_URL + '";\\n').toString("base64");
             let sha;
             try {
               const existing = await github.rest.repos.getContent({
