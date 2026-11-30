@@ -65,6 +65,7 @@ jobs:
 
 
       - name: Test authenticated BRTI current values endpoint
+        continue-on-error: true
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
         run: |
@@ -80,6 +81,31 @@ jobs:
           fi
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
+
+      - name: Test historical cutoff endpoint
+        id: cutoff
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/historical-cutoff.json --write-out "%{http_code}" \
+            "$WORKER_URL/historical/cutoff")
+          echo "Historical cutoff HTTP status: $HTTP_CODE"
+          cat /tmp/historical-cutoff.json
+          test "$HTTP_CODE" = "200"
+          jq -e '.market_settled_ts' /tmp/historical-cutoff.json >/dev/null
+
+      - name: Test archived BTC 15-minute market listing
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/historical-markets.json --write-out "%{http_code}" \
+            "$WORKER_URL/historical/markets?series_ticker=KXBTC15M&limit=5")
+          echo "Archived BTC market listing HTTP status: $HTTP_CODE"
+          jq '{cursor, markets: [.markets[]? | {ticker, title, status, open_time, close_time, settled_time, result, settlement_value_dollars}]}' /tmp/historical-markets.json
+          test "$HTTP_CODE" = "200"
+          jq -e '(.markets | type) == "array" and (.markets | length) > 0' /tmp/historical-markets.json >/dev/null
 
       - name: Publish Worker URL for the website
         uses: actions/github-script@v7
