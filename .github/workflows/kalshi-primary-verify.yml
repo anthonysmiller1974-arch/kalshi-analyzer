@@ -25,6 +25,8 @@ jobs:
         run: node --check kalshi_primary.js
       - name: Check rolling eight-contract display syntax
         run: node --check kalshi_eight_display.js
+      - name: Check rolling four-contract display syntax
+        run: node --check kalshi_four_display.js
       - name: Check proxy server syntax
         run: node --check proxy/server.mjs
 
@@ -134,6 +136,7 @@ jobs:
             const html = readFileSync("index.html", "utf8");
             const js = readFileSync("kalshi_primary.js", "utf8");
             const eight = readFileSync("kalshi_eight_display.js", "utf8");
+            const four = readFileSync("kalshi_four_display.js", "utf8");
             await page.evaluate(() => {
               const now = Date.now();
               const contracts = Array.from({ length: 8 }, (_, i) => ({
@@ -179,6 +182,9 @@ jobs:
               feed: document.querySelector("#kp-feed")?.textContent?.trim(),
               coinbase: document.querySelector("#kp-coinbase")?.textContent?.trim(),
               checkpoints: [10, 7, 5].map(n => !!document.querySelector("#kp-p" + n)),
+              fourWindow: !!document.querySelector("#kp-four-window"),
+              fourRowCount: document.querySelectorAll("#e4-rows tr").length,
+              fourRates: [10, 7, 5].map(n => document.querySelector("#e4-p" + n)?.textContent?.trim()),
               eightWindow: !!document.querySelector("#kp-eight-window"),
               recentCheckpointRows: !!document.querySelector("#e8-rows"),
               recentRowCount: document.querySelectorAll("#e8-rows tr").length,
@@ -189,6 +195,7 @@ jobs:
             if (!["Kalshi connected", "No open BTC 15m contract"].includes(view.status)) throw new Error("Kalshi browser connection failed: " + JSON.stringify({ view, apiResponses, alternateHost, consoleErrors, failedRequests, pageErrors }));
             if (!apiResponses.some(x => x.status === 200)) throw new Error("Browser did not receive a successful Kalshi proxy market API response");
             if (view.checkpoints.some(x => !x)) throw new Error("One or more checkpoint panels are missing");
+            if (!view.fourWindow || view.fourRowCount !== 4 || JSON.stringify(view.fourRates) !== JSON.stringify(["100.0%", "100.0%", "100.0%"])) throw new Error("Rolling four-contract comparison fixture failed: " + JSON.stringify(view));
             if (!view.eightWindow || !view.recentCheckpointRows) throw new Error("Rolling eight-contract display did not render");
             if (view.recentRowCount !== 8 || JSON.stringify(view.recentRates) !== JSON.stringify(["75.0%", "62.5%", "87.5%"])) throw new Error("Rolling eight-contract accuracy fixture failed: " + JSON.stringify(view));
             if (pageErrors.length) throw new Error("Browser JavaScript errors: " + pageErrors.join(" | "));
