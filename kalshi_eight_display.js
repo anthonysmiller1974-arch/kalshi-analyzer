@@ -27,7 +27,7 @@ function cpResult(c,cp,s){
  if(r.side===null){
   if(r.missingReason==="NO_USABLE_KALSHI_QUOTE_CANDLE")return{label:"NO HISTORICAL QUOTE",kind:"other",r};
   if(r.missingReason==="HISTORICAL_CANDLE_REQUEST_FAILED")return{label:"HISTORICAL DATA FAILED",kind:"other",r};
-  if(String(r.quality||"").startsWith("missed:"))return{label:"MONITORING MISSED",kind:"other",r};
+  if(String(r.quality||"").startsWith("missed:"))return{label:"LIVE CHECKPOINT MISSED",kind:"other",r};
   return{label:"NO FORECAST",kind:"other",r};
  }
  if(!r.outcome)return{label:(r.side||"—")+" · PENDING",kind:"other",r};
