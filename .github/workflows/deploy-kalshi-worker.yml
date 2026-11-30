@@ -107,6 +107,27 @@ jobs:
           test "$HTTP_CODE" = "200"
           jq -e '(.markets | type) == "array" and (.markets | length) > 0' /tmp/historical-markets.json >/dev/null
 
+      - name: Inspect archived BTC market rules and one-minute candles
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          TICKER="KXBTC15M-26SEP301945-45"
+          DETAIL_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/archived-market-detail.json --write-out "%{http_code}" \
+            "$WORKER_URL/historical/markets/$TICKER")
+          echo "Archived market detail HTTP status: $DETAIL_CODE"
+          jq '{market: (.market // .)} | .market | {ticker, title, subtitle, status, open_time, close_time, result, settlement_value_dollars, rules_primary, rules_secondary, custom_strike, floor_strike, cap_strike}' /tmp/archived-market-detail.json
+          test "$DETAIL_CODE" = "200"
+          jq -e '(.market.ticker // .ticker) == "KXBTC15M-26SEP301945-45"' /tmp/archived-market-detail.json >/dev/null
+
+          CANDLE_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/archived-market-candles.json --write-out "%{http_code}" \
+            "$WORKER_URL/historical/markets/$TICKER/candlesticks?start_ts=1790811000&end_ts=1790811900&period_interval=1")
+          echo "Archived market one-minute candles HTTP status: $CANDLE_CODE"
+          jq '{ticker, candles: (.candlesticks // .candles)}' /tmp/archived-market-candles.json
+          test "$CANDLE_CODE" = "200"
+          jq -e '((.candlesticks // .candles) | type) == "array" and ((.candlesticks // .candles) | length) > 0' /tmp/archived-market-candles.json >/dev/null
+
       - name: Publish Worker URL for the website
         uses: actions/github-script@v7
         env:
