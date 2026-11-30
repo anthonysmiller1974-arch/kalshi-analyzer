@@ -35,6 +35,9 @@ function allowedRoute(path, params) {
   if (path === "/cfbenchmarks-test" && [...params.keys()].length === 0) {
     return { path, brtiTest: true };
   }
+  if (path === "/cfbenchmarks-current-test" && [...params.keys()].length === 0) {
+    return { path, brtiCurrentTest: true };
+  }
   if (path === "/markets") {
     if (params.get("series_ticker") !== "KXBTC15M") return null;
     return { path };
@@ -158,6 +161,70 @@ async function runBrtiHistoryTest(env, headers) {
     }, 500, headers);
   }
 }
+
+async function runBrtiCurrentTest(env, headers) {
+  const path = "/trade-api/v2/cfbenchmarks/values";
+  const timestamp = String(Date.now());
+  try {
+    const authHeaders = await signKalshiRequest(env, timestamp, path);
+    const url = new URL(CF_BENCHMARK_API + path);
+    url.searchParams.set("id", "BRTI");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let upstream;
+    try {
+      upstream = await fetch(url.toString(), {
+        method: "GET",
+        headers: authHeaders,
+        signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false }
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const raw = await upstream.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return json({
+        ok: false,
+        stage: "upstream-response",
+        upstream_status: upstream.status,
+        response_preview: raw.slice(0, 1200)
+      }, upstream.ok ? 502 : upstream.status, headers);
+    }
+    if (!upstream.ok) {
+      return json({
+        ok: false,
+        stage: "kalshi-api",
+        upstream_status: upstream.status,
+        response: parsed
+      }, upstream.status, headers);
+    }
+    const samples = findLargestArray(parsed);
+    return json({
+      ok: true,
+      test: "authenticated CF Benchmarks current BRTI values",
+      benchmark: "BRTI",
+      upstream_status: upstream.status,
+      top_level_fields: Object.keys(parsed || {}),
+      records_found: samples ? samples.length : null,
+      first_records: samples ? samples.slice(0, 3) : null,
+      last_records: samples && samples.length > 3 ? samples.slice(-3) : null,
+      response_preview: JSON.stringify(parsed).slice(0, 1200),
+      note: "Read-only diagnostic. No Kalshi contract quotes or Coinbase data are used."
+    }, 200, headers);
+  } catch (error) {
+    const message = error && typeof error.message === "string" ? error.message : "Unknown signing or network error";
+    return json({
+      ok: false,
+      stage: "worker-signing-or-fetch",
+      error: message.slice(0, 240)
+    }, 500, headers);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -178,6 +245,7 @@ export default {
       return json({ ok: true, service: "kalshi-btc15m-read-only-proxy" }, 200, headers);
     }
     if (route.brtiTest) return runBrtiHistoryTest(env, headers);
+    if (route.brtiCurrentTest) return runBrtiCurrentTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
     for (const [key, value] of incoming.searchParams) {
       upstreamUrl.searchParams.append(key, value);
