@@ -38,6 +38,10 @@ function allowedRoute(path, params) {
   if (path === "/cfbenchmarks-current-test" && [...params.keys()].length === 0) {
     return { path, brtiCurrentTest: true };
   }
+  // Public, read-only Kalshi archive boundary; no query parameters accepted.
+  if (path === "/historical/cutoff" && [...params.keys()].length === 0) {
+    return { path, historicalCutoff: true };
+  }
   if (path === "/markets") {
     if (params.get("series_ticker") !== "KXBTC15M") return null;
     return { path };
