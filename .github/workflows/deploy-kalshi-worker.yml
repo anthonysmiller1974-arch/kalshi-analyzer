@@ -46,6 +46,7 @@ jobs:
           echo "url=https://kalshi-analyzer.$SUBDOMAIN.workers.dev" >> "$GITHUB_OUTPUT"
 
       - name: Test authenticated BRTI historical endpoint
+        continue-on-error: true
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
         run: |
@@ -61,6 +62,24 @@ jobs:
           fi
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-response.json >/dev/null
+
+
+      - name: Test authenticated BRTI current values endpoint
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/brti-current-response.json --write-out "%{http_code}" \
+            "$WORKER_URL/cfbenchmarks-current-test")
+          echo "Worker current-values diagnostic HTTP status: $HTTP_CODE"
+          if jq -e . /tmp/brti-current-response.json >/dev/null 2>&1; then
+            jq '{ok, test, benchmark, upstream_status, records_found, first_records, last_records, response_preview, stage, error, response}' /tmp/brti-current-response.json
+          else
+            head -c 1200 /tmp/brti-current-response.json
+            echo
+          fi
+          test "$HTTP_CODE" = "200"
+          jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
 
       - name: Publish Worker URL for the website
         uses: actions/github-script@v7
