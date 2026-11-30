@@ -1,4 +1,5 @@
 // Read-only Cloudflare Worker proxy for the Kalshi 15-minute BTC analyzer.
+// Deployment trigger: ensure the existing Wrangler worker is published from main.
 // Public market data only. No authentication secrets and no trading endpoints.
 const KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2";
 const ALLOWED_ORIGINS = new Set([
