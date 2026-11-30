@@ -1,4 +1,5 @@
 name: Kalshi primary verification
+# Browser verification includes the rolling eight-contract accuracy fixture.
 
 on:
   push:
@@ -22,6 +23,8 @@ jobs:
           node-version: 20
       - name: Check JavaScript syntax
         run: node --check kalshi_primary.js
+      - name: Check rolling eight-contract display syntax
+        run: node --check kalshi_eight_display.js
       - name: Check proxy server syntax
         run: node --check proxy/server.mjs
 
@@ -130,7 +133,28 @@ jobs:
             await page.goto("https://anthonysmiller1974-arch.github.io/origin-test", { waitUntil: "domcontentloaded" });
             const html = readFileSync("index.html", "utf8");
             const js = readFileSync("kalshi_primary.js", "utf8");
-            const combined = html.replace('<script src="kalshi-worker-config.js"></script>', "").replace(/<script src="kalshi_primary\.js(?:\?[^"]*)?"><\/script>/, '<script>window.KALSHI_PROXY_URL="https://kalshi-proxy.test";</script><script>' + js + '</script>');
+            const eight = readFileSync("kalshi_eight_display.js", "utf8");
+            await page.evaluate(() => {
+              const now = Date.now();
+              const contracts = Array.from({ length: 8 }, (_, i) => ({
+                ticker: "KXBTC15M-TEST-" + i,
+                end: now - (i + 1) * 900000,
+                target: 90000 + i,
+                result: i % 2 === 0 ? "YES" : "NO",
+                settledAt: now - (i + 1) * 900000
+              }));
+              const records = [];
+              for (const [checkpoint, correctCount] of [[10, 6], [7, 5], [5, 7]]) {
+                contracts.forEach((contract, i) => {
+                  const actual = contract.result === "YES" ? "UP" : "DOWN";
+                  const side = i < correctCount ? actual : (actual === "UP" ? "DOWN" : "UP");
+                  records.push({ ticker: contract.ticker, end: contract.end, checkpoint, side, probability: side === "UP" ? 0.7 : 0.3, outcome: contract.result, settledAt: contract.settledAt });
+                });
+              }
+              localStorage.setItem("kalshi_primary_model_v1", JSON.stringify({ records, contracts, historyMessage: "verification fixture" }));
+            });
+            let combined = html.replace('<script src="kalshi-worker-config.js"></script>', "").replace(/<script src="kalshi_primary\.js(?:\?[^"]*)?"><\/script>/, '<script>window.KALSHI_PROXY_URL="https://kalshi-proxy.test";</script><script>' + js + '</script>');
+            combined = combined.replace(/<script src="kalshi_eight_display\.js(?:\?[^"]*)?"><\/script>/, '<script>' + eight + '</script>');
             if (combined === html) throw new Error("Could not inline the test-branch JavaScript for origin testing");
             await page.setContent(combined, { waitUntil: "domcontentloaded" });
             const alternateHost = await page.evaluate(async () => {
@@ -154,13 +178,19 @@ jobs:
               ticker: document.querySelector("#kp-ticker")?.textContent?.trim(),
               feed: document.querySelector("#kp-feed")?.textContent?.trim(),
               coinbase: document.querySelector("#kp-coinbase")?.textContent?.trim(),
-              checkpoints: [10, 7, 5].map(n => !!document.querySelector("#kp-p" + n))
+              checkpoints: [10, 7, 5].map(n => !!document.querySelector("#kp-p" + n)),
+              eightWindow: !!document.querySelector("#kp-eight-window"),
+              recentCheckpointRows: !!document.querySelector("#e8-rows"),
+              recentRowCount: document.querySelectorAll("#e8-rows tr").length,
+              recentRates: [10, 7, 5].map(n => document.querySelector("#e8-p" + n)?.textContent?.trim())
             }));
             if (view.origin !== "https://anthonysmiller1974-arch.github.io") throw new Error("Browser test did not retain the GitHub Pages origin: " + view.origin);
             if (view.heading !== "Kalshi 15-minute Analyzer") throw new Error("Primary analyzer UI did not render");
             if (!["Kalshi connected", "No open BTC 15m contract"].includes(view.status)) throw new Error("Kalshi browser connection failed: " + JSON.stringify({ view, apiResponses, alternateHost, consoleErrors, failedRequests, pageErrors }));
             if (!apiResponses.some(x => x.status === 200)) throw new Error("Browser did not receive a successful Kalshi proxy market API response");
             if (view.checkpoints.some(x => !x)) throw new Error("One or more checkpoint panels are missing");
+            if (!view.eightWindow || !view.recentCheckpointRows) throw new Error("Rolling eight-contract display did not render");
+            if (view.recentRowCount !== 8 || JSON.stringify(view.recentRates) !== JSON.stringify(["75.0%", "62.5%", "87.5%"])) throw new Error("Rolling eight-contract accuracy fixture failed: " + JSON.stringify(view));
             if (pageErrors.length) throw new Error("Browser JavaScript errors: " + pageErrors.join(" | "));
             console.log(JSON.stringify({ browser: "Chromium", view, kalshiProxyApi: apiResponses, alternateHost, consoleErrors, failedRequests, pageErrors }, null, 2));
           } finally {
