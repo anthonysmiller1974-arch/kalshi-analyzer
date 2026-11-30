@@ -158,6 +158,7 @@ jobs:
             });
             let combined = html.replace('<script src="kalshi-worker-config.js"></script>', "").replace(/<script src="kalshi_primary\.js(?:\?[^"]*)?"><\/script>/, '<script>window.KALSHI_PROXY_URL="https://kalshi-proxy.test";</script><script>' + js + '</script>');
             combined = combined.replace(/<script src="kalshi_eight_display\.js(?:\?[^"]*)?"><\/script>/, '<script>' + eight + '</script>');
+            combined = combined.replace(/<script src="kalshi_four_display\.js(?:\?[^"]*)?"><\/script>/, '<script>' + four + '</script>');
             if (combined === html) throw new Error("Could not inline the test-branch JavaScript for origin testing");
             await page.setContent(combined, { waitUntil: "domcontentloaded" });
             const alternateHost = await page.evaluate(async () => {
