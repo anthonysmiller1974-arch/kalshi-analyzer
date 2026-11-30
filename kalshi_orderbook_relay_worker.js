@@ -55,6 +55,20 @@ function allowedRoute(path, params) {
   if (match && validTicker(decodeURIComponent(match[1]))) return { path };
   match = path.match(/^\/markets\/([^/]+)\/orderbook$/);
   if (match && validTicker(decodeURIComponent(match[1]))) return { path };
+  if (path === "/historical/markets") {
+    const allowedParams = new Set(["series_ticker", "limit", "cursor", "mve_filter"]);
+    if ([...params.keys()].some(key => !allowedParams.has(key))) return null;
+    if (params.get("series_ticker") !== "KXBTC15M") return null;
+    const limit = params.get("limit");
+    if (limit !== null && (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 1000)) return null;
+    const cursor = params.get("cursor");
+    if (cursor !== null && cursor.length > 2048) return null;
+    const mveFilter = params.get("mve_filter");
+    if (mveFilter !== null && !["exclude", "only"].includes(mveFilter)) return null;
+    return { path };
+  }
+  match = path.match(/^\/historical\/markets\/([^/]+)$/);
+  if (match && validTicker(decodeURIComponent(match[1])) && [...params.keys()].length === 0) return { path };
   match = path.match(/^\/historical\/markets\/([^/]+)\/candlesticks$/);
   if (match && validTicker(decodeURIComponent(match[1]))) return { path };
   return null;
