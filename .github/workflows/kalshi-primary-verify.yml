@@ -1,4 +1,5 @@
 name: Kalshi primary verification
+# Browser verification includes the rolling eight-contract accuracy fixture.
 
 on:
   push:
