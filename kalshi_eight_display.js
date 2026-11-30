@@ -1,6 +1,6 @@
 /* Rolling eight-contract display. Coinbase candles are visual-only; all scoring uses Kalshi records. */
 (()=>{"use strict";
-const STORE="kalshi_primary_model_v1",DISPLAY="kalshi_display_coinbase_1m_v1";
+const STORE="kalshi_primary_model_v1",DISPLAY="kalshi_display_coinbase_1m_v1",TARGETS="kalshi_contract_target_cache_v1";
 const API=(window.KALSHI_PROXY_URL||"https://api.elections.kalshi.com/trade-api/v2").replace(/\/$/,"");
 const $=id=>document.getElementById(id),money=x=>Number.isFinite(x)?"$"+x.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}):"—";
 const pct=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—",fmtTime=t=>new Date(t).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
@@ -9,8 +9,8 @@ try{const x=JSON.parse(localStorage.getItem(DISPLAY)||"[]");if(Array.isArray(x))
 const style=document.createElement("style");
 style.textContent="#kp-eight-window{background:#17263c;border:1px solid #34465e;border-radius:14px;padding:13px;margin:10px 0;color:#eef4ff;font:15px system-ui}#kp-eight-window h2{font-size:16px;margin:0 0 9px}#kp-eight-window .muted{color:#afc0d3;font-size:12px;line-height:1.45}#kp-eight-window .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:9px 0}#kp-eight-window .three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}#kp-eight-window .tile{background:#102037;border:1px solid #34465e;border-radius:10px;padding:9px 7px;min-width:0}#kp-eight-window .value{font-size:clamp(17px,4.8vw,23px);font-weight:750;overflow-wrap:anywhere}#kp-eight-window .label{font-size:11px;color:#afc0d3}#kp-eight-window .good{color:#63dfaf}#kp-eight-window .bad{color:#ff9c9c}#kp-eight-window .strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:10px 0}#kp-eight-window .block{background:#102037;border:1px solid #34465e;border-radius:9px;padding:8px 3px;text-align:center;min-width:0;cursor:pointer}#kp-eight-window .arrow{font-size:25px;font-weight:800}#kp-eight-window .up .arrow{color:#63dfaf}#kp-eight-window .down .arrow{color:#ff9c9c}#kp-eight-window .flat .arrow{color:#ffd17c}#kp-eight-window .block .muted{font-size:10px}#kp-eight-window .detail{background:#102037;border:1px solid #34465e;border-radius:9px;padding:10px;margin-top:9px}#kp-eight-window table{width:100%;border-collapse:collapse;font-size:11px;min-width:560px}#kp-eight-window th,#kp-eight-window td{text-align:left;padding:7px 4px;border-bottom:1px solid #34465e}#kp-eight-window .scroll{overflow-x:auto}#kp-eight-window .tag{display:inline-block;border-radius:6px;padding:3px 5px;font-size:10px;font-weight:700;white-space:nowrap}#kp-eight-window .correct{background:#174b3b;color:#9af0ce}#kp-eight-window .wrong{background:#542d35;color:#ffc0c0}#kp-eight-window .other{background:#30455d;color:#d8e5f4}#kp-eight-window .sep{height:1px;background:#34465e;margin:14px 0}";
 document.head.appendChild(style);
-function readState(){try{const s=JSON.parse(localStorage.getItem(STORE)||"{}");return{records:Array.isArray(s.records)?s.records:[],contracts:Array.isArray(s.contracts)?s.contracts:[]}}catch(e){return{records:[],contracts:[]}}}
-function writeTargets(contracts){try{const s=JSON.parse(localStorage.getItem(STORE)||"{}");s.contracts=contracts;localStorage.setItem(STORE,JSON.stringify(s))}catch(e){}}
+function readState(){try{const s=JSON.parse(localStorage.getItem(STORE)||"{}"),targets=JSON.parse(localStorage.getItem(TARGETS)||"{}"),contracts=Array.isArray(s.contracts)?s.contracts:[];for(const c of contracts)if(targets[c.ticker]!=null)c.target=targets[c.ticker];return{records:Array.isArray(s.records)?s.records:[],contracts}}catch(e){return{records:[],contracts:[]}}}
+function writeTargets(contracts){try{const targets=JSON.parse(localStorage.getItem(TARGETS)||"{}");for(const c of contracts)if(c.ticker&&Number.isFinite(c.target))targets[c.ticker]=c.target;localStorage.setItem(TARGETS,JSON.stringify(targets))}catch(e){}}
 function mount(){
  if($("kp-eight-window"))return true;
  const app=$("kalshi-primary-app"),scores=$("kp-scores");if(!app||!scores)return false;
@@ -55,8 +55,7 @@ async function enrichTargets(s){
  const missing=s.contracts.filter(c=>(c.result==="YES"||c.result==="NO")&&(c.target==null||c.target===""||!Number.isFinite(Number(c.target)))).sort((a,b)=>b.end-a.end).slice(0,8);
  if(!missing.length||Date.now()-lastTargetFetch<300000)return;lastTargetFetch=Date.now();
  for(const c of missing){try{const response=await fetch(API+"/markets/"+encodeURIComponent(c.ticker),{cache:"no-store"});if(!response.ok)continue;const d=await response.json(),m=d.market||d,raw=m.floor_strike_dollars??m.floor_strike;const v=Number(raw);if(Number.isFinite(v))c.target=v}catch(e){}}
- const current=readState();for(const c of s.contracts){const x=current.contracts.find(y=>y.ticker===c.ticker);if(x&&Number.isFinite(c.target))x.target=c.target}
- writeTargets(current.contracts);render(readState());
+ writeTargets(s.contracts);render(readState());
 }
 async function refreshCandles(){
  if(busy)return;busy=true;
