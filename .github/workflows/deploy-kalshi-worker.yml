@@ -49,9 +49,18 @@ jobs:
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
         run: |
-          RESPONSE=$(curl --silent --show-error --fail-with-body --max-time 25 "$WORKER_URL/cfbenchmarks-test")
-          echo "$RESPONSE" | jq '{ok, test, benchmark, requested_hour_utc, upstream_status, records_found, first_records, last_records, stage, error, response}'
-          echo "$RESPONSE" | jq -e '.ok == true and .upstream_status == 200' >/dev/null
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/brti-response.json --write-out "%{http_code}" \
+            "$WORKER_URL/cfbenchmarks-test")
+          echo "Worker diagnostic HTTP status: $HTTP_CODE"
+          if jq -e . /tmp/brti-response.json >/dev/null 2>&1; then
+            jq '{ok, test, benchmark, requested_hour_utc, upstream_status, records_found, first_records, last_records, stage, error, response, response_preview}' /tmp/brti-response.json
+          else
+            head -c 1200 /tmp/brti-response.json
+            echo
+          fi
+          test "$HTTP_CODE" = "200"
+          jq -e '.ok == true and .upstream_status == 200' /tmp/brti-response.json >/dev/null
 
       - name: Publish Worker URL for the website
         uses: actions/github-script@v7
