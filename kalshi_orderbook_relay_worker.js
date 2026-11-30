@@ -1,7 +1,9 @@
 // Read-only Cloudflare Worker proxy for the Kalshi 15-minute BTC analyzer.
-// Deployment trigger: ensure the existing Wrangler worker is published from main.
-// Public market data only. No authentication secrets and no trading endpoints.
+// Public market data routes remain unchanged. The temporary BRTI test route is
+// read-only, fixed to one historical hour, and never exposes signing material.
 const KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2";
+const CF_BENCHMARK_API = "https://external-api.kalshi.com/trade-api/v2";
+const BRTI_TEST_TIMESTAMP = "2026-11-29T18:00:00.000Z";
 const ALLOWED_ORIGINS = new Set([
   "https://kalshi-analyzer.pages.dev",
   "https://anthonysmiller1974-arch.github.io"
@@ -30,6 +32,9 @@ function validTicker(value) {
 }
 function allowedRoute(path, params) {
   if (path === "/health") return { path, health: true };
+  if (path === "/cfbenchmarks-test" && [...params.keys()].length === 0) {
+    return { path, brtiTest: true };
+  }
   if (path === "/markets") {
     if (params.get("series_ticker") !== "KXBTC15M") return null;
     return { path };
@@ -47,8 +52,114 @@ function allowedRoute(path, params) {
   if (match && validTicker(decodeURIComponent(match[1]))) return { path };
   return null;
 }
+function pemToArrayBuffer(pem) {
+  const base64 = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+async function signKalshiRequest(env, timestamp, path) {
+  if (!env.KALSHI_API_KEY_ID || !env.KALSHI_PRIVATE_KEY) {
+    throw new Error("Missing KALSHI_API_KEY_ID or KALSHI_PRIVATE_KEY Worker secret");
+  }
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(env.KALSHI_PRIVATE_KEY),
+    { name: "Ed25519" },
+    false,
+    ["sign"]
+  );
+  const message = new TextEncoder().encode(timestamp + "GET" + path);
+  const signature = await crypto.subtle.sign({ name: "Ed25519" }, key, message);
+  let binary = "";
+  for (const byte of new Uint8Array(signature)) binary += String.fromCharCode(byte);
+  return {
+    "KALSHI-ACCESS-KEY": env.KALSHI_API_KEY_ID,
+    "KALSHI-ACCESS-TIMESTAMP": timestamp,
+    "KALSHI-ACCESS-SIGNATURE": btoa(binary),
+    "Accept": "application/json"
+  };
+}
+function findLargestArray(value, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 8) return null;
+  let best = null;
+  if (Array.isArray(value)) best = value;
+  for (const child of Object.values(value)) {
+    const found = findLargestArray(child, depth + 1);
+    if (found && (!best || found.length > best.length)) best = found;
+  }
+  return best;
+}
+async function runBrtiHistoryTest(env, headers) {
+  const path = "/trade-api/v2/cfbenchmarks/history/values";
+  const timestamp = String(Date.now());
+  try {
+    const authHeaders = await signKalshiRequest(env, timestamp, path);
+    const url = new URL(CF_BENCHMARK_API + path);
+    url.searchParams.set("id", "BRTI");
+    url.searchParams.set("timespan", "HOUR");
+    url.searchParams.set("timestamp", BRTI_TEST_TIMESTAMP);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let upstream;
+    try {
+      upstream = await fetch(url.toString(), {
+        method: "GET",
+        headers: authHeaders,
+        signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false }
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const raw = await upstream.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return json({
+        ok: false,
+        stage: "upstream-response",
+        upstream_status: upstream.status,
+        response_preview: raw.slice(0, 1200)
+      }, upstream.ok ? 502 : upstream.status, headers);
+    }
+    if (!upstream.ok) {
+      return json({
+        ok: false,
+        stage: "kalshi-api",
+        upstream_status: upstream.status,
+        response: parsed
+      }, upstream.status, headers);
+    }
+    const samples = findLargestArray(parsed);
+    return json({
+      ok: true,
+      test: "authenticated CF Benchmarks historical BRTI",
+      benchmark: "BRTI",
+      requested_hour_utc: BRTI_TEST_TIMESTAMP,
+      upstream_status: upstream.status,
+      top_level_fields: Object.keys(parsed || {}),
+      records_found: samples ? samples.length : null,
+      first_records: samples ? samples.slice(0, 3) : null,
+      last_records: samples && samples.length > 3 ? samples.slice(-3) : null,
+      note: "Read-only diagnostic. No Kalshi contract quotes or Coinbase data are used."
+    }, 200, headers);
+  } catch (error) {
+    const message = error && typeof error.message === "string" ? error.message : "Unknown signing or network error";
+    return json({
+      ok: false,
+      stage: "worker-signing-or-fetch",
+      error: message.slice(0, 240)
+    }, 500, headers);
+  }
+}
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
     const headers = corsHeaders(origin);
     if (origin && !ALLOWED_ORIGINS.has(origin)) {
@@ -66,6 +177,7 @@ export default {
     if (route.health) {
       return json({ ok: true, service: "kalshi-btc15m-read-only-proxy" }, 200, headers);
     }
+    if (route.brtiTest) return runBrtiHistoryTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
     for (const [key, value] of incoming.searchParams) {
       upstreamUrl.searchParams.append(key, value);
