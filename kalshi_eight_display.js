@@ -48,11 +48,11 @@ function render(s=readState()){
  const recent=s.contracts.filter(c=>c.result==="YES"||c.result==="NO").sort((a,b)=>b.end-a.end).slice(0,8);
  for(const cp of [10,7,5]){const a=recent.map(c=>cpResult(c,cp,s)),sc=a.filter(x=>x.kind==="correct"||x.kind==="wrong"),wins=a.filter(x=>x.kind==="correct").length;$("e8-p"+cp).textContent=sc.length?pct(wins,sc.length):"—";$("e8-n"+cp).textContent=wins+" correct / "+sc.length+" scored · "+recent.length+" contracts"}
  const status=x=>'<span class="tag '+(x.kind==="correct"?"correct":x.kind==="wrong"?"wrong":"other")+'">'+x.label+"</span>";
- $("e8-rows").innerHTML=recent.length?recent.map(c=>"<tr><td>"+c.ticker+"</td><td>"+money(Number(c.target))+"</td><td>"+c.result+"</td><td>"+status(cpResult(c,10,s))+"</td><td>"+status(cpResult(c,7,s))+"</td><td>"+status(cpResult(c,5,s))+"</td></tr>").join(""):'<tr><td colspan="6">No officially settled contracts are available yet.</td></tr>';
+ $("e8-rows").innerHTML=recent.length?recent.map(c=>"<tr><td>"+c.ticker+"</td><td>"+money(c.target==null?NaN:Number(c.target))+"</td><td>"+c.result+"</td><td>"+status(cpResult(c,10,s))+"</td><td>"+status(cpResult(c,7,s))+"</td><td>"+status(cpResult(c,5,s))+"</td></tr>").join(""):'<tr><td colspan="6">No officially settled contracts are available yet.</td></tr>';
  if(selected!==null)showDetail(selected,s);
 }
 async function enrichTargets(s){
- const missing=s.contracts.filter(c=>(c.result==="YES"||c.result==="NO")&&!Number.isFinite(Number(c.target))).sort((a,b)=>b.end-a.end).slice(0,8);
+ const missing=s.contracts.filter(c=>(c.result==="YES"||c.result==="NO")&&(c.target==null||c.target===""||!Number.isFinite(Number(c.target)))).sort((a,b)=>b.end-a.end).slice(0,8);
  if(!missing.length||Date.now()-lastTargetFetch<300000)return;lastTargetFetch=Date.now();
  for(const c of missing){try{const response=await fetch(API+"/markets/"+encodeURIComponent(c.ticker),{cache:"no-store"});if(!response.ok)continue;const d=await response.json(),m=d.market||d,raw=m.floor_strike_dollars??m.floor_strike;const v=Number(raw);if(Number.isFinite(v))c.target=v}catch(e){}}
  const current=readState();for(const c of s.contracts){const x=current.contracts.find(y=>y.ticker===c.ticker);if(x&&Number.isFinite(c.target))x.target=c.target}
