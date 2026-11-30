@@ -45,6 +45,14 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er '.result.subdomain')
           echo "url=https://kalshi-analyzer.$SUBDOMAIN.workers.dev" >> "$GITHUB_OUTPUT"
 
+      - name: Test authenticated BRTI historical endpoint
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          RESPONSE=$(curl --silent --show-error --fail-with-body --max-time 25 "$WORKER_URL/cfbenchmarks-test")
+          echo "$RESPONSE" | jq '{ok, test, benchmark, requested_hour_utc, upstream_status, records_found, first_records, last_records, stage, error, response}'
+          echo "$RESPONSE" | jq -e '.ok == true and .upstream_status == 200' >/dev/null
+
       - name: Publish Worker URL for the website
         uses: actions/github-script@v7
         env:
