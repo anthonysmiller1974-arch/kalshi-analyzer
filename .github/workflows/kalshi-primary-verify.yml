@@ -125,6 +125,7 @@ jobs:
                   sample_count_200ms: 300, average_200ms: 60000
                 }));
                 return route.fulfill({ status: 200, contentType: "application/json",
+                  headers: { "access-control-allow-origin": "https://anthonysmiller1974-arch.github.io", "vary": "Origin" },
                   body: JSON.stringify({ ok: true, benchmark: "BRTI", records_found: 60, records }) });
               }
               if (requested.pathname === "/brti/current") {
@@ -133,6 +134,7 @@ jobs:
                   time: now - (299 - i) * 1000, value: 60000
                 }));
                 return route.fulfill({ status: 200, contentType: "application/json",
+                  headers: { "access-control-allow-origin": "https://anthonysmiller1974-arch.github.io", "vary": "Origin" },
                   body: JSON.stringify({ ok: true, benchmark: "BRTI", records_found: 300, records }) });
               }
               const upstream = await fetch("http://127.0.0.1:8787" + requested.pathname + requested.search, {
