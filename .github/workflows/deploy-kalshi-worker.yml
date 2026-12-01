@@ -215,3 +215,4 @@ jobs:
               sha,
               branch: "main"
             });
+# Trigger a fresh run with the settlement reconstruction test included.
