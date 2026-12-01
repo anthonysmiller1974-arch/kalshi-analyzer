@@ -233,15 +233,46 @@ async function runBrtiSettlementTest(env, headers) {
     };
     const opening = averageWindow("2026-09-30T23:29:00.000Z", market.open_time);
     const closing = averageWindow("2026-09-30T23:44:00.000Z", market.close_time);
-    const calculated = opening.average !== null && closing.average !== null
+    // CF Benchmarks documents PER_SECOND values at exact second boundaries.
+    // Compare those 60 readings with the full 300-reading (PER_200MS) average.
+    const averageSecondBoundaries = (startIso, endIso) => {
+      const start = Date.parse(startIso);
+      const end = Date.parse(endIso);
+      const selected = records.filter(record => {
+        const t = Number(record && record.time);
+        const v = Number(record && record.value);
+        return Number.isFinite(t) && Number.isFinite(v) &&
+          t >= start && t < end && t % 1000 === 0;
+      });
+      const average = selected.length
+        ? selected.reduce((sum, record) => sum + Number(record.value), 0) / selected.length
+        : null;
+      return {
+        start_utc: startIso, end_utc: endIso, sample_count: selected.length,
+        first_readings: selected.slice(0, 3),
+        last_readings: selected.slice(-3),
+        average,
+        average_rounded_2dp: average === null ? null : Number(average.toFixed(2))
+      };
+    };
+    const opening60 = averageSecondBoundaries("2026-09-30T23:29:00.000Z", market.open_time);
+    const closing60 = averageSecondBoundaries("2026-09-30T23:44:00.000Z", market.close_time);
+    const calculated300 = opening.average !== null && closing.average !== null
       ? (closing.average >= opening.average ? "yes" : "no") : null;
+    const calculated60 = opening60.sample_count === 60 && closing60.sample_count === 60
+      ? (closing60.average_rounded_2dp >= opening60.average_rounded_2dp ? "yes" : "no") : null;
     return json({
       ok: true, test: "fixed Kalshi settlement reconstruction using BRTI only",
       benchmark: "BRTI", market, upstream_status: upstream.status,
-      records_in_hour: records.length, opening_average: opening, closing_average: closing,
-      reconstructed_result: calculated,
-      matches_official_result: calculated !== null && calculated === market.official_result,
-      note: "Uses the one-minute BRTI intervals immediately before open and close; no Coinbase or contract quotes are used."
+      records_in_hour: records.length,
+      all_200ms_readings: { opening, closing, reconstructed_result: calculated300 },
+      one_per_second_boundary_readings: {
+        opening: opening60, closing: closing60,
+        reconstructed_result: calculated60,
+        matches_official_result: calculated60 !== null && calculated60 === market.official_result
+      },
+      matches_official_result_using_all_300: calculated300 !== null && calculated300 === market.official_result,
+      note: "Diagnostic compares all 200ms BRTI readings with the 60 exact-second-boundary readings documented by CF Benchmarks as PER_SECOND. The settlement selection is not treated as proven by one market."
     }, 200, headers);
   } catch (error) {
     const message = error && typeof error.message === "string" ? error.message : "Unknown signing or network error";
