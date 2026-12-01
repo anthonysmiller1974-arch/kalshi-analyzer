@@ -27,6 +27,37 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN"; exit 1; }
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Missing repository secret CLOUDFLARE_ACCOUNT_ID"; exit 1; }
 
+      - name: Ensure persistent BRTI history KV namespace exists
+        id: brti-kv
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces"
+          curl --silent --show-error --fail \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "$API?per_page=100" --output /tmp/kv-namespaces.json
+          KV_ID=$(jq -r '.result[] | select(.title == "kalshi-analyzer-brti-history") | .id' /tmp/kv-namespaces.json | head -n 1)
+          if [ -z "$KV_ID" ]; then
+            curl --silent --show-error --fail --request POST \
+              --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              --header "Content-Type: application/json" \
+              --data '{"title":"kalshi-analyzer-brti-history"}' \
+              "$API" --output /tmp/kv-created.json
+            jq -e '.success == true and (.result.id | length) > 0' /tmp/kv-created.json >/dev/null
+            KV_ID=$(jq -r '.result.id' /tmp/kv-created.json)
+          fi
+          test -n "$KV_ID"
+          echo "id=$KV_ID" >> "$GITHUB_OUTPUT"
+          echo "BRTI history KV namespace is ready."
+
+      - name: Configure BRTI KV binding for deployment
+        env:
+          BRTI_KV_ID: ${{ steps.brti-kv.outputs.id }}
+        run: |
+          sed -i "s/__BRTI_KV_NAMESPACE_ID__/$BRTI_KV_ID/" wrangler.toml
+          ! grep -q "__BRTI_KV_NAMESPACE_ID__" wrangler.toml
+
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
         with:
