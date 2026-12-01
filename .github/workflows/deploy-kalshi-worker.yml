@@ -107,6 +107,52 @@ jobs:
           test "$HTTP_CODE" = "200"
           jq -e '(.markets | type) == "array" and (.markets | length) > 0' /tmp/historical-markets.json >/dev/null
 
+      - name: Scan archived BTC 15-minute history to oldest available market
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          CURSOR=""
+          PAGE=0
+          EARLIEST=""
+          EARLIEST_TICKER=""
+          TOTAL=0
+          while [ "$PAGE" -lt 100 ]; do
+            PAGE=$((PAGE + 1))
+            if [ -n "$CURSOR" ]; then
+              HTTP_CODE=$(curl --silent --show-error --max-time 30 --get \
+                --data-urlencode "series_ticker=KXBTC15M" \
+                --data-urlencode "limit=1000" \
+                --data-urlencode "cursor=$CURSOR" \
+                --output /tmp/archive-page.json --write-out "%{http_code}" \
+                "$WORKER_URL/historical/markets")
+            else
+              HTTP_CODE=$(curl --silent --show-error --max-time 30 --get \
+                --data-urlencode "series_ticker=KXBTC15M" \
+                --data-urlencode "limit=1000" \
+                --output /tmp/archive-page.json --write-out "%{http_code}" \
+                "$WORKER_URL/historical/markets")
+            fi
+            echo "Archive page $PAGE HTTP $HTTP_CODE"
+            test "$HTTP_CODE" = "200"
+            COUNT=$(jq '.markets | length' /tmp/archive-page.json)
+            TOTAL=$((TOTAL + COUNT))
+            PAGE_EARLIEST=$(jq -r '[.markets[].close_time] | map(select(. != null)) | min // empty' /tmp/archive-page.json)
+            if [ -n "$PAGE_EARLIEST" ] && { [ -z "$EARLIEST" ] || [[ "$PAGE_EARLIEST" < "$EARLIEST" ]]; }; then
+              EARLIEST="$PAGE_EARLIEST"
+              EARLIEST_TICKER=$(jq -r --arg t "$EARLIEST" '.markets[] | select(.close_time == $t) | .ticker' /tmp/archive-page.json | head -n 1)
+            fi
+            CURSOR=$(jq -r '.cursor // empty' /tmp/archive-page.json)
+            echo "Page $PAGE returned $COUNT markets; cumulative $TOTAL; earliest so far $EARLIEST"
+            [ -n "$CURSOR" ] || break
+          done
+          echo "ARCHIVE_SCAN_PAGES=$PAGE"
+          echo "ARCHIVE_SCAN_TOTAL_MARKETS=$TOTAL"
+          echo "ARCHIVE_EARLIEST_CLOSE_TIME=$EARLIEST"
+          echo "ARCHIVE_EARLIEST_TICKER=$EARLIEST_TICKER"
+          test "$TOTAL" -gt 0
+          test -n "$EARLIEST"
+          [ "$PAGE" -lt 100 ] || echo "WARNING: reached 100-page safety limit; archive scan may be incomplete."
+
       - name: Inspect archived BTC market rules and one-minute candles
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
