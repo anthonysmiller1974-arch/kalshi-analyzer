@@ -115,7 +115,7 @@ jobs:
                 apiResponses.push({ status: response.status(), url: response.url() });
               }
             });
-            const liveEnd = Math.floor(Date.now() / 1000) * 1000 + 600000;
+            const liveEnd = Math.floor(Date.now() / 60000) * 60000 + 600000;
             const liveMarket = {
               ticker: "KXBTC15M-TEST-LIVE",
               open_time: new Date(liveEnd - 900000).toISOString(),
