@@ -3,7 +3,7 @@
 // read-only, fixed to one historical hour, and never exposes signing material.
 const KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2";
 const CF_BENCHMARK_API = "https://external-api.kalshi.com";
-const BRTI_TEST_TIMESTAMP = "2017-01-01T00:00:00.000Z";
+const BRTI_TEST_TIMESTAMP = "2024-01-01T00:00:00.000Z";
 const ALLOWED_ORIGINS = new Set([
   "https://kalshi-analyzer.pages.dev",
   "https://anthonysmiller1974-arch.github.io"
