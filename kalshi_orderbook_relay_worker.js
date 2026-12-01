@@ -38,6 +38,9 @@ function allowedRoute(path, params) {
   if (path === "/cfbenchmarks-current-test" && [...params.keys()].length === 0) {
     return { path, brtiCurrentTest: true };
   }
+  if (path === "/cfbenchmarks-settlement-test" && [...params.keys()].length === 0) {
+    return { path, brtiSettlementTest: true };
+  }
   // Public, read-only Kalshi archive boundary; no query parameters accepted.
   if (path === "/historical/cutoff" && [...params.keys()].length === 0) {
     return { path, historicalCutoff: true };
@@ -180,6 +183,72 @@ async function runBrtiHistoryTest(env, headers) {
   }
 }
 
+async function runBrtiSettlementTest(env, headers) {
+  // Fixed, read-only reconstruction test for one finalized Kalshi market.
+  const path = "/trade-api/v2/cfbenchmarks/history/values";
+  const timestamp = String(Date.now());
+  const market = {
+    ticker: "KXBTC15M-26SEP301945-45",
+    open_time: "2026-09-30T23:30:00Z",
+    close_time: "2026-09-30T23:45:00Z",
+    official_result: "no"
+  };
+  try {
+    const authHeaders = await signKalshiRequest(env, timestamp, path);
+    const url = new URL(CF_BENCHMARK_API + path);
+    url.searchParams.set("id", "BRTI");
+    url.searchParams.set("timespan", "HOUR");
+    url.searchParams.set("timestamp", "2026-09-30T23:00:00.000Z");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let upstream;
+    try {
+      upstream = await fetch(url.toString(), {
+        method: "GET", headers: authHeaders, signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false }
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const raw = await upstream.text();
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch {
+      return json({ ok: false, stage: "upstream-response", upstream_status: upstream.status, response_preview: raw.slice(0, 1000) }, 502, headers);
+    }
+    if (!upstream.ok) return json({ ok: false, stage: "kalshi-api", upstream_status: upstream.status, response: parsed }, upstream.status, headers);
+    const records = findLargestArray(parsed) || [];
+    const averageWindow = (startIso, endIso) => {
+      const start = Date.parse(startIso);
+      const end = Date.parse(endIso);
+      const selected = records.filter(record => {
+        const t = Number(record && record.time);
+        const v = Number(record && record.value);
+        return Number.isFinite(t) && Number.isFinite(v) && t >= start && t < end;
+      });
+      return {
+        start_utc: startIso, end_utc: endIso, sample_count: selected.length,
+        average: selected.length ? selected.reduce((sum, record) => sum + Number(record.value), 0) / selected.length : null
+      };
+    };
+    const opening = averageWindow("2026-09-30T23:29:00.000Z", market.open_time);
+    const closing = averageWindow("2026-09-30T23:44:00.000Z", market.close_time);
+    const calculated = opening.average !== null && closing.average !== null
+      ? (closing.average >= opening.average ? "yes" : "no") : null;
+    return json({
+      ok: true, test: "fixed Kalshi settlement reconstruction using BRTI only",
+      benchmark: "BRTI", market, upstream_status: upstream.status,
+      records_in_hour: records.length, opening_average: opening, closing_average: closing,
+      reconstructed_result: calculated,
+      matches_official_result: calculated !== null && calculated === market.official_result,
+      note: "Uses the one-minute BRTI intervals immediately before open and close; no Coinbase or contract quotes are used."
+    }, 200, headers);
+  } catch (error) {
+    const message = error && typeof error.message === "string" ? error.message : "Unknown signing or network error";
+    return json({ ok: false, stage: "worker-signing-or-fetch", error: message.slice(0, 240) }, 500, headers);
+  }
+}
+
 async function runBrtiCurrentTest(env, headers) {
   const path = "/trade-api/v2/cfbenchmarks/values";
   const timestamp = String(Date.now());
@@ -264,6 +333,7 @@ export default {
     }
     if (route.brtiTest) return runBrtiHistoryTest(env, headers);
     if (route.brtiCurrentTest) return runBrtiCurrentTest(env, headers);
+    if (route.brtiSettlementTest) return runBrtiSettlementTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
     for (const [key, value] of incoming.searchParams) {
       upstreamUrl.searchParams.append(key, value);
