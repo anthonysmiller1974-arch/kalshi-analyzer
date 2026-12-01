@@ -41,6 +41,9 @@ function allowedRoute(path, params) {
   if (path === "/cfbenchmarks-settlement-test" && [...params.keys()].length === 0) {
     return { path, brtiSettlementTest: true };
   }
+  if (path === "/cfbenchmarks-settlement-batch-test" && [...params.keys()].length === 0) {
+    return { path, brtiSettlementBatchTest: true };
+  }
   // Public, read-only Kalshi archive boundary; no query parameters accepted.
   if (path === "/historical/cutoff" && [...params.keys()].length === 0) {
     return { path, historicalCutoff: true };
@@ -280,6 +283,98 @@ async function runBrtiSettlementTest(env, headers) {
   }
 }
 
+async function runBrtiSettlementBatchTest(env, headers) {
+  // Five fixed, finalized markets spanning YES and NO results on 2026-09-30.
+  // This is a read-only diagnostic; it does not touch analyzer predictions.
+  const markets = [
+    { ticker: "KXBTC15M-26SEP301945-45", open_time: "2026-09-30T23:30:00Z", close_time: "2026-09-30T23:45:00Z", official_result: "no" },
+    { ticker: "KXBTC15M-26SEP301930-30", open_time: "2026-09-30T23:15:00Z", close_time: "2026-09-30T23:30:00Z", official_result: "no" },
+    { ticker: "KXBTC15M-26SEP301915-15", open_time: "2026-09-30T23:00:00Z", close_time: "2026-09-30T23:15:00Z", official_result: "yes" },
+    { ticker: "KXBTC15M-26SEP301900-00", open_time: "2026-09-30T22:45:00Z", close_time: "2026-09-30T23:00:00Z", official_result: "no" },
+    { ticker: "KXBTC15M-26SEP301845-45", open_time: "2026-09-30T22:30:00Z", close_time: "2026-09-30T22:45:00Z", official_result: "no" }
+  ];
+  const path = "/trade-api/v2/cfbenchmarks/history/values";
+  const hours = ["2026-09-30T22:00:00.000Z", "2026-09-30T23:00:00.000Z"];
+  try {
+    const recordsByHour = new Map();
+    for (const hour of hours) {
+      const authHeaders = await signKalshiRequest(env, String(Date.now()), path);
+      const url = new URL(CF_BENCHMARK_API + path);
+      url.searchParams.set("id", "BRTI");
+      url.searchParams.set("timespan", "HOUR");
+      url.searchParams.set("timestamp", hour);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      let upstream;
+      try {
+        upstream = await fetch(url.toString(), {
+          method: "GET", headers: authHeaders, signal: controller.signal,
+          cf: { cacheTtl: 0, cacheEverything: false }
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      const raw = await upstream.text();
+      let parsed;
+      try { parsed = JSON.parse(raw); }
+      catch {
+        return json({ ok: false, stage: "upstream-response", requested_hour_utc: hour, upstream_status: upstream.status, response_preview: raw.slice(0, 1000) }, 502, headers);
+      }
+      if (!upstream.ok) return json({ ok: false, stage: "kalshi-api", requested_hour_utc: hour, upstream_status: upstream.status, response: parsed }, upstream.status, headers);
+      recordsByHour.set(hour.slice(0, 13), findLargestArray(parsed) || []);
+    }
+    const allRecords = [...recordsByHour.values()].flat();
+    const averageWindow = (startIso, endIso, secondOnly) => {
+      const start = Date.parse(startIso), end = Date.parse(endIso);
+      const selected = allRecords.filter(record => {
+        const t = Number(record && record.time), v = Number(record && record.value);
+        return Number.isFinite(t) && Number.isFinite(v) && t >= start && t < end && (!secondOnly || t % 1000 === 0);
+      });
+      const average = selected.length ? selected.reduce((sum, record) => sum + Number(record.value), 0) / selected.length : null;
+      return { start_utc: startIso, end_utc: endIso, sample_count: selected.length, average, average_rounded_2dp: average === null ? null : Number(average.toFixed(2)) };
+    };
+    const results = markets.map(market => {
+      const openStart = new Date(Date.parse(market.open_time) - 60000).toISOString();
+      const closeStart = new Date(Date.parse(market.close_time) - 60000).toISOString();
+      const opening60 = averageWindow(openStart, market.open_time, true);
+      const closing60 = averageWindow(closeStart, market.close_time, true);
+      const opening200 = averageWindow(openStart, market.open_time, false);
+      const closing200 = averageWindow(closeStart, market.close_time, false);
+      const result60 = opening60.sample_count === 60 && closing60.sample_count === 60
+        ? (closing60.average_rounded_2dp >= opening60.average_rounded_2dp ? "yes" : "no") : null;
+      const result200 = opening200.sample_count === 300 && closing200.sample_count === 300
+        ? (closing200.average >= opening200.average ? "yes" : "no") : null;
+      return {
+        ticker: market.ticker, open_time: market.open_time, close_time: market.close_time,
+        official_result: market.official_result,
+        opening_60_second_average: opening60, closing_60_second_average: closing60,
+        opening_all_200ms_average: opening200, closing_all_200ms_average: closing200,
+        reconstructed_result_60: result60, reconstructed_result_all_200ms: result200,
+        matches_official_60: result60 !== null && result60 === market.official_result,
+        matches_official_200ms: result200 !== null && result200 === market.official_result,
+        price_change_60_second_average: opening60.average_rounded_2dp !== null && closing60.average_rounded_2dp !== null
+          ? Number((closing60.average_rounded_2dp - opening60.average_rounded_2dp).toFixed(2)) : null
+      };
+    });
+    const complete = results.filter(r => r.reconstructed_result_60 !== null);
+    return json({
+      ok: true, test: "five-market BRTI settlement reconstruction",
+      benchmark: "BRTI", markets_tested: results.length,
+      complete_60_sample_markets: complete.length,
+      matches_official_60: complete.filter(r => r.matches_official_60).length,
+      matches_official_all_200ms: results.filter(r => r.reconstructed_result_all_200ms !== null && r.matches_official_200ms).length,
+      yes_markets: results.filter(r => r.official_result === "yes").length,
+      no_markets: results.filter(r => r.official_result === "no").length,
+      hourly_record_counts: Object.fromEntries([...recordsByHour.entries()].map(([hour, records]) => [hour, records.length])),
+      results,
+      note: "Outcome agreement tests are not proof of exact published settlement-price replication. Compare source sampling and rounding rules separately."
+    }, 200, headers);
+  } catch (error) {
+    const message = error && typeof error.message === "string" ? error.message : "Unknown signing or network error";
+    return json({ ok: false, stage: "worker-signing-or-fetch", error: message.slice(0, 240) }, 500, headers);
+  }
+}
+
 async function runBrtiCurrentTest(env, headers) {
   const path = "/trade-api/v2/cfbenchmarks/values";
   const timestamp = String(Date.now());
@@ -365,6 +460,7 @@ export default {
     if (route.brtiTest) return runBrtiHistoryTest(env, headers);
     if (route.brtiCurrentTest) return runBrtiCurrentTest(env, headers);
     if (route.brtiSettlementTest) return runBrtiSettlementTest(env, headers);
+    if (route.brtiSettlementBatchTest) return runBrtiSettlementBatchTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
     for (const [key, value] of incoming.searchParams) {
       upstreamUrl.searchParams.append(key, value);
