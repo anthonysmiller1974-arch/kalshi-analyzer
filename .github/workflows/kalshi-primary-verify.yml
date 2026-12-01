@@ -253,8 +253,12 @@ jobs:
             if (!apiResponses.some(x => x.status === 200)) throw new Error("Browser did not receive a successful Kalshi proxy market API response");
             if (view.checkpoints.some(x => !x)) throw new Error("One or more checkpoint panels are missing");
             if (view.brti !== "$60,000.00" || view.openBrti !== "$60,000.00") throw new Error("Live BRTI or opening reference display did not populate: " + JSON.stringify(view));
-            if (!view.liveCheckpoint || view.liveCheckpoint.at !== liveEnd - 600000 ||
-                view.liveCheckpoint.checkpointAverage !== 60000 || view.liveCheckpoint.quality.indexOf("ending exactly at T-10") < 0) {
+            if (!view.liveCheckpoint || view.liveCheckpoint.source !== "live" ||
+                view.liveCheckpoint.at !== liveEnd - 600000 ||
+                view.liveCheckpoint.checkpointAverage !== 60000 ||
+                !Number.isFinite(view.liveCheckpoint.captureLagMs) ||
+                view.liveCheckpoint.captureLagMs < 0 || view.liveCheckpoint.captureLagMs > 25000 ||
+                view.liveCheckpoint.quality.indexOf("ending exactly at T-10") < 0) {
               throw new Error("Live T-10 forecast did not lock the exact BRTI checkpoint minute: " + JSON.stringify(view.liveCheckpoint));
             }
             if (!view.fourWindow || view.fourRowCount !== 4 || JSON.stringify(view.fourRates) !== JSON.stringify(["100.0%", "100.0%", "100.0%"])) throw new Error("Rolling four-contract comparison fixture failed: " + JSON.stringify(view));
@@ -264,11 +268,13 @@ jobs:
             await page.waitForFunction(() => document.querySelector("#kp-history-status")?.textContent?.includes("Built 1 contracts"), { timeout: 30000 });
             const historyCheck = await page.evaluate(() => ({
               status: document.querySelector("#kp-history-status")?.textContent?.trim(),
-              count: document.querySelector("#kp-history-count")?.textContent?.trim()
+              count: document.querySelector("#kp-history-count")?.textContent?.trim(),
+              livePreserved: (() => { try { const state = JSON.parse(localStorage.getItem("kalshi_primary_model_v1") || "{}"); return (state.brtiRecords || []).some(r => r.ticker === "KXBTC15M-TEST-LIVE" && r.checkpoint === 10); } catch { return false; } })()
             }));
             if (!historyCheck.status.includes("3 checkpoint samples built") ||
                 !historyCheck.status.includes("opening strikes matched 1/1") ||
-                !historyCheck.status.includes("official outcomes matched 1/1")) {
+                !historyCheck.status.includes("official outcomes matched 1/1") ||
+                !historyCheck.livePreserved) {
               throw new Error("BRTI historical reconstruction flow failed: " + JSON.stringify(historyCheck));
             }
             if (pageErrors.length) throw new Error("Browser JavaScript errors: " + pageErrors.join(" | "));
