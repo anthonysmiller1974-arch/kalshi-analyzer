@@ -45,6 +45,9 @@ function allowedRoute(path, params) {
     if (!Number.isFinite(ms) || ms % 3600000 !== 0 || ms > Date.now() + 3600000 || ms < Date.parse("2018-01-01T00:00:00Z")) return null;
     return { path, brtiHour: true, hour: new Date(ms).toISOString() };
   }
+  if (path === "/brti/current" && [...params.keys()].length === 0) {
+    return { path, brtiCurrent: true };
+  }
   if (path === "/cfbenchmarks-settlement-test" && [...params.keys()].length === 0) {
     return { path, brtiSettlementTest: true };
   }
@@ -423,15 +426,60 @@ async function runBrtiHour(env, headers, hour) {
       .sort((a, b) => a.time - b.time);
     if (!records.length) return json({ ok: false, stage: "data-validation", error: "No usable BRTI time/value records returned",
       top_level_fields: Object.keys(parsed || {}) }, 502, headers);
-    const entry = { hour_utc: hour, fetched_at: new Date().toISOString(), records };
+    const minuteBuckets = new Map();
+    for (const record of records) {
+      const minute = Math.floor(record.time / 60000) * 60000;
+      const bucket = minuteBuckets.get(minute) || { time: minute, sum: 0, sample_count: 0 };
+      bucket.sum += record.value;
+      bucket.sample_count++;
+      minuteBuckets.set(minute, bucket);
+    }
+    const minuteRecords = [...minuteBuckets.values()].sort((a, b) => a.time - b.time)
+      .map(bucket => ({ time: bucket.time, value: bucket.sum / bucket.sample_count, sample_count: bucket.sample_count }));
+    const entry = { hour_utc: hour, fetched_at: new Date().toISOString(),
+      source_records_found: records.length, records: minuteRecords };
     try {
       await env.BRTI_HISTORY.put(key, JSON.stringify(entry), { expirationTtl: 2592000 });
     } catch (error) {
       return json({ ok: false, stage: "storage-write", error: String(error.message || error).slice(0, 200),
         records_found: records.length }, 503, headers);
     }
-    return json({ ok: true, benchmark: "BRTI", hour_utc: hour, records_found: records.length,
-      fetched_at: entry.fetched_at, cached: false, records }, 200, headers);
+    return json({ ok: true, benchmark: "BRTI", hour_utc: hour, source_records_found: records.length,
+      records_found: minuteRecords.length, fetched_at: entry.fetched_at, cached: false, records: minuteRecords }, 200, headers);
+  } catch (error) {
+    return json({ ok: false, stage: "worker-signing-or-fetch",
+      error: String(error && error.message || "Unknown signing or network error").slice(0, 240) }, 500, headers);
+  }
+}
+
+async function runBrtiCurrent(env, headers) {
+  const path = "/trade-api/v2/cfbenchmarks/values";
+  try {
+    const authHeaders = await signKalshiRequest(env, String(Date.now()), path);
+    const url = new URL(CF_BENCHMARK_API + path);
+    url.searchParams.set("id", "BRTI");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let upstream;
+    try { upstream = await fetch(url.toString(), { method: "GET", headers: authHeaders,
+      signal: controller.signal, cf: { cacheTtl: 0, cacheEverything: false } }); }
+    finally { clearTimeout(timeout); }
+    const raw = await upstream.text();
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { return json({ ok: false, stage: "upstream-response", upstream_status: upstream.status,
+      response_preview: raw.slice(0, 1000) }, upstream.ok ? 502 : upstream.status, headers); }
+    if (!upstream.ok) return json({ ok: false, stage: "cfbenchmarks-api",
+      upstream_status: upstream.status, response: parsed }, upstream.status, headers);
+    const records = (findLargestArray(parsed) || [])
+      .map(record => ({ time: Number(record && record.time), value: Number(record && record.value) }))
+      .filter(record => Number.isFinite(record.time) && Number.isFinite(record.value))
+      .sort((a, b) => a.time - b.time).slice(-300);
+    if (!records.length) return json({ ok: false, stage: "data-validation",
+      error: "No current BRTI time/value records returned" }, 502, headers);
+    return json({ ok: true, benchmark: "BRTI", records_found: records.length,
+      first_time: records[0].time, last_time: records[records.length - 1].time,
+      records }, 200, headers);
   } catch (error) {
     return json({ ok: false, stage: "worker-signing-or-fetch",
       error: String(error && error.message || "Unknown signing or network error").slice(0, 240) }, 500, headers);
@@ -523,6 +571,7 @@ export default {
     if (route.brtiTest) return runBrtiHistoryTest(env, headers);
     if (route.brtiCurrentTest) return runBrtiCurrentTest(env, headers);
     if (route.brtiHour) return runBrtiHour(env, headers, route.hour);
+    if (route.brtiCurrent) return runBrtiCurrent(env, headers);
     if (route.brtiSettlementTest) return runBrtiSettlementTest(env, headers);
     if (route.brtiSettlementBatchTest) return runBrtiSettlementBatchTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
