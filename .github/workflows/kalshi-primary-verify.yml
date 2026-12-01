@@ -154,7 +154,7 @@ jobs:
                   records.push({ ticker: contract.ticker, end: contract.end, checkpoint, side, probability: side === "UP" ? 0.7 : 0.3, outcome: contract.result, settledAt: contract.settledAt });
                 });
               }
-              localStorage.setItem("kalshi_primary_model_v1", JSON.stringify({ records, contracts, historyMessage: "verification fixture" }));
+              localStorage.setItem("kalshi_primary_model_v1", JSON.stringify({ records, brtiRecords: records, contracts, historyMessage: "verification fixture" }));
             });
             let combined = html.replace('<script src="kalshi-worker-config.js"></script>', "").replace(/<script src="kalshi_primary\.js(?:\?[^"]*)?"><\/script>/, '<script>window.KALSHI_PROXY_URL="https://kalshi-proxy.test";</script><script>' + js + '</script>');
             combined = combined.replace(/<script src="kalshi_eight_display\.js(?:\?[^"]*)?"><\/script>/, '<script>' + eight + '</script>');
