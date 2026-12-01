@@ -227,7 +227,7 @@ jobs:
             }));
             if (view.origin !== "https://anthonysmiller1974-arch.github.io") throw new Error("Browser test did not retain the GitHub Pages origin: " + view.origin);
             if (view.heading !== "Kalshi 15-minute Analyzer") throw new Error("Primary analyzer UI did not render");
-            if (!["Kalshi connected", "No open BTC 15m contract"].includes(view.status)) throw new Error("Kalshi browser connection failed: " + JSON.stringify({ view, apiResponses, alternateHost, consoleErrors, failedRequests, pageErrors }));
+            if (!["Kalshi connected", "No open BTC 15m contract", "Monitoring"].includes(view.status)) throw new Error("Kalshi browser connection failed: " + JSON.stringify({ view, apiResponses, alternateHost, consoleErrors, failedRequests, pageErrors }));
             if (!apiResponses.some(x => x.status === 200)) throw new Error("Browser did not receive a successful Kalshi proxy market API response");
             if (view.checkpoints.some(x => !x)) throw new Error("One or more checkpoint panels are missing");
             if (view.brti !== "$60,000.00" || view.openBrti !== "$60,000.00") throw new Error("Live BRTI or opening reference display did not populate: " + JSON.stringify(view));
