@@ -393,8 +393,8 @@ async function runBrtiHour(env, headers, hour) {
   try {
     const cached = await env.BRTI_HISTORY.get(key, "json");
     if (cached && Array.isArray(cached.records) && cached.records.length) {
-      return json({ ok: true, benchmark: "BRTI", hour_utc: hour, records_found: cached.records.length,
-        fetched_at: cached.fetched_at, cached: true, records: cached.records }, 200, headers);
+      return json({ ok: true, benchmark: "BRTI", hour_utc: hour, source_records_found: cached.source_records_found,
+        records_found: cached.records.length, fetched_at: cached.fetched_at, cached: true, records: cached.records }, 200, headers);
     }
   } catch (error) {
     return json({ ok: false, stage: "storage-read", error: String(error.message || error).slice(0, 200) }, 503, headers);
