@@ -121,7 +121,7 @@ jobs:
             --data-urlencode "timestamp=2026-09-30T23:00:00.000Z" \
             "$WORKER_URL/brti/hour" --output /tmp/brti-hour.json
           jq '{ok, benchmark, hour_utc, source_records_found, records_found, cached, first_minute: .records[0], last_minute: .records[-1]}' /tmp/brti-hour.json
-          jq -e '.ok == true and .benchmark == "BRTI" and .records_found == 60 and .source_records_found >= 18000 and .records[0].sample_count >= 250' /tmp/brti-hour.json >/dev/null
+          jq -e '.ok == true and .benchmark == "BRTI" and .records_found == 60 and .source_records_found >= 18000 and .records[0].sample_count == 60 and .records[0].sample_count_200ms >= 250' /tmp/brti-hour.json >/dev/null
           curl --silent --show-error --fail --max-time 20 --get \
             --data-urlencode "timestamp=2026-09-30T23:00:00.000Z" \
             "$WORKER_URL/brti/hour" --output /tmp/brti-hour-cached.json
