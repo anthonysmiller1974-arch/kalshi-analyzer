@@ -2,7 +2,7 @@
 // Public market data routes remain unchanged. The temporary BRTI test route is
 // read-only, fixed to one historical hour, and never exposes signing material.
 const KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2";
-const CF_BENCHMARK_API = "https://external-api.kalshi.com/trade-api/v2";
+const CF_BENCHMARK_API = "https://external-api.kalshi.com";
 const BRTI_TEST_TIMESTAMP = "2026-11-30T17:00:00.000Z";
 const ALLOWED_ORIGINS = new Set([
   "https://kalshi-analyzer.pages.dev",
