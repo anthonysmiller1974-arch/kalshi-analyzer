@@ -122,10 +122,11 @@ jobs:
               const requested = new URL(route.request().url());
               if (requested.pathname === "/markets" && requested.searchParams.get("status") === "open") {
                 if (!liveMarket) {
-                  liveEnd = Math.floor(Date.now() / 60000) * 60000 + 600000;
+                  const initialNow = Math.floor(Date.now() / 1000) * 1000;
+                  liveEnd = initialNow + 900000;
                   liveMarket = {
                     ticker: "KXBTC15M-TEST-LIVE",
-                    open_time: new Date(liveEnd - 900000).toISOString(),
+                    open_time: new Date(initialNow).toISOString(),
                     close_time: new Date(liveEnd).toISOString(),
                     floor_strike_dollars: "60000.00",
                     yes_bid_dollars: "0.50",
@@ -139,6 +140,9 @@ jobs:
                   body: JSON.stringify({ markets: [liveMarket] }) });
               }
               if (requested.pathname === "/markets/KXBTC15M-TEST-LIVE") {
+                liveEnd = Math.floor(Date.now() / 1000) * 1000 + 600000;
+                liveMarket = { ...liveMarket, open_time: new Date(liveEnd - 900000).toISOString(),
+                  close_time: new Date(liveEnd).toISOString(), updated_time: new Date().toISOString() };
                 return route.fulfill({ status: 200, contentType: "application/json",
                   headers: { "access-control-allow-origin": "https://anthonysmiller1974-arch.github.io", "vary": "Origin" },
                   body: JSON.stringify({ market: liveMarket }) });
