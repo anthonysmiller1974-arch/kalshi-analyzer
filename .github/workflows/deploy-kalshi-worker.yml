@@ -136,6 +136,63 @@ jobs:
           jq '{ok, benchmark, records_found, first_time, last_time, first_record: .records[0], last_record: .records[-1]}' /tmp/brti-live.json
           jq -e '.ok == true and .benchmark == "BRTI" and (.records_found > 0) and (.records_found <= 300)' /tmp/brti-live.json >/dev/null
 
+      - name: Validate recent settled markets against live BRTI history cache
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          node --input-type=module <<'NODE'
+          const base = process.env.WORKER_URL;
+          const get = async (url) => {
+            const response = await fetch(url);
+            const body = await response.json();
+            if (!response.ok || body.ok === false) throw new Error(`HTTP ${response.status}: ${JSON.stringify(body).slice(0, 500)}`);
+            return body;
+          };
+          const now = Math.floor(Date.now() / 1000);
+          const listed = await get(`${base}/markets?series_ticker=KXBTC15M&status=settled&min_settled_ts=${now - 86400}&limit=10`);
+          const markets = (listed.markets || []).filter(m => ["yes", "no"].includes(String(m.result).toLowerCase())).slice(0, 3);
+          if (!markets.length) throw new Error("No recent settled KXBTC15M markets returned");
+          const hours = new Map();
+          async function minuteAtBoundary(boundary) {
+            const minute = Math.floor((boundary - 1) / 60000) * 60000;
+            const hour = Math.floor(minute / 3600000) * 3600000;
+            const key = String(hour);
+            if (!hours.has(key)) {
+              const timestamp = new Date(hour).toISOString();
+              hours.set(key, get(`${base}/brti/hour?timestamp=${encodeURIComponent(timestamp)}`));
+            }
+            const payload = await hours.get(key);
+            const row = (payload.records || []).find(x => Number(x.time) === minute);
+            return row && Number(row.sample_count) === 60 ? Number(row.value) : null;
+          }
+          let complete = 0, strikeMatches = 0, outcomeMatches = 0;
+          for (const item of markets) {
+            const detailData = await get(`${base}/markets/${encodeURIComponent(item.ticker)}`);
+            const m = detailData.market || detailData;
+            const end = Date.parse(m.close_time || m.latest_expiration_time || item.close_time);
+            const open = Date.parse(m.open_time || item.open_time) || end - 900000;
+            const target = Number(m.floor_strike_dollars ?? m.floor_strike);
+            if (!Number.isFinite(open) || !Number.isFinite(end) || !Number.isFinite(target)) continue;
+            const opening = await minuteAtBoundary(open);
+            const closing = await minuteAtBoundary(end);
+            const checkpoints = await Promise.all([10, 7, 5].map(cp => minuteAtBoundary(end - cp * 60000)));
+            if (opening === null || closing === null || checkpoints.some(x => x === null)) continue;
+            complete++;
+            if (Math.abs(opening - target) < 0.005) strikeMatches++;
+            const reconstructed = closing >= opening ? "yes" : "no";
+            if (reconstructed === String(m.result || item.result).toLowerCase()) outcomeMatches++;
+            console.log(JSON.stringify({ ticker: m.ticker, opening_brtI: opening, official_floor_strike: target,
+              opening_strike_match: Math.abs(opening - target) < 0.005, closing_brti: closing,
+              reconstructed_result: reconstructed, official_result: String(m.result || item.result).toLowerCase(),
+              complete_checkpoints: checkpoints.length }));
+          }
+          console.log(JSON.stringify({ recent_markets: markets.length, complete_markets: complete,
+            opening_strike_matches: strikeMatches, official_outcome_matches: outcomeMatches }));
+          if (!complete || !strikeMatches || !outcomeMatches) {
+            throw new Error("Recent BRTI historical reconstruction did not produce a complete strike and outcome match");
+          }
+          NODE
+
       - name: Reconstruct one finalized Kalshi settlement from BRTI
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
