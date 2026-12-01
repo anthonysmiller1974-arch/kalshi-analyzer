@@ -171,7 +171,7 @@ jobs:
             const m = detailData.market || detailData;
             const end = Date.parse(m.close_time || m.latest_expiration_time || item.close_time);
             const open = Date.parse(m.open_time || item.open_time) || end - 900000;
-            const target = Number(m.floor_strike_dollars ?? m.floor_strike);
+            const target = Number(String(m.floor_strike_dollars ?? m.floor_strike).replace(/[$,]/g, ""));
             if (!Number.isFinite(open) || !Number.isFinite(end) || !Number.isFinite(target)) continue;
             const opening = await minuteAtBoundary(open);
             const closing = await minuteAtBoundary(end);
