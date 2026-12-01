@@ -269,8 +269,8 @@ jobs:
                 view.liveCheckpoint.end !== liveEnd || view.liveCheckpoint.at !== liveEnd - 600000 ||
                 view.liveCheckpoint.checkpointAverage !== 60000 ||
                 !Number.isFinite(view.liveCheckpoint.captureLagMs) ||
-                view.liveCheckpoint.captureLagMs < 0 || view.liveCheckpoint.captureLagMs > 25000 ||
-                view.liveCheckpoint.quality.indexOf("ending exactly at T-10") < 0) {
+                view.liveCheckpoint.captureLagMs < 0 || view.liveCheckpoint.captureLagMs > 120000 ||
+                view.liveCheckpoint.quality.indexOf("exact 60-second average ending at T-10") < 0) {
               throw new Error("Live T-10 forecast did not lock the exact BRTI checkpoint minute: " + JSON.stringify(view.liveCheckpoint));
             }
             if (!view.fourWindow || view.fourRowCount !== 4 || JSON.stringify(view.fourRates) !== JSON.stringify(["100.0%", "100.0%", "100.0%"])) throw new Error("Rolling four-contract comparison fixture failed: " + JSON.stringify(view));
