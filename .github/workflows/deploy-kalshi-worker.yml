@@ -113,6 +113,29 @@ jobs:
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
 
+      - name: Test persistent BRTI hourly history cache
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          curl --silent --show-error --fail --max-time 30 --get \
+            --data-urlencode "timestamp=2026-09-30T23:00:00.000Z" \
+            "$WORKER_URL/brti/hour" --output /tmp/brti-hour.json
+          jq '{ok, benchmark, hour_utc, source_records_found, records_found, cached, first_minute: .records[0], last_minute: .records[-1]}' /tmp/brti-hour.json
+          jq -e '.ok == true and .benchmark == "BRTI" and .records_found == 60 and .source_records_found >= 18000 and .records[0].sample_count >= 250' /tmp/brti-hour.json >/dev/null
+          curl --silent --show-error --fail --max-time 20 --get \
+            --data-urlencode "timestamp=2026-09-30T23:00:00.000Z" \
+            "$WORKER_URL/brti/hour" --output /tmp/brti-hour-cached.json
+          jq -e '.ok == true and .cached == true and .records_found == 60' /tmp/brti-hour-cached.json >/dev/null
+
+      - name: Test live BRTI rolling 60-second window
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          curl --silent --show-error --fail --max-time 25 \
+            "$WORKER_URL/brti/current" --output /tmp/brti-live.json
+          jq '{ok, benchmark, records_found, first_time, last_time, first_record: .records[0], last_record: .records[-1]}' /tmp/brti-live.json
+          jq -e '.ok == true and .benchmark == "BRTI" and (.records_found > 0) and (.records_found <= 300)' /tmp/brti-live.json >/dev/null
+
       - name: Reconstruct one finalized Kalshi settlement from BRTI
         env:
           WORKER_URL: ${{ steps.worker.outputs.url }}
