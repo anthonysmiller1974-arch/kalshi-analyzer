@@ -82,6 +82,18 @@ jobs:
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
 
+      - name: Reconstruct one finalized Kalshi settlement from BRTI
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/brti-settlement-test.json --write-out "%{http_code}" \
+            "$WORKER_URL/cfbenchmarks-settlement-test")
+          echo "BRTI settlement reconstruction HTTP status: $HTTP_CODE"
+          jq . /tmp/brti-settlement-test.json
+          test "$HTTP_CODE" = "200"
+          jq -e '.ok == true and .opening_average.sample_count > 0 and .closing_average.sample_count > 0 and .reconstructed_result != null' /tmp/brti-settlement-test.json >/dev/null
+
       - name: Test historical cutoff endpoint
         id: cutoff
         env:
