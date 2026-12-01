@@ -92,7 +92,7 @@ jobs:
           echo "BRTI settlement reconstruction HTTP status: $HTTP_CODE"
           jq . /tmp/brti-settlement-test.json
           test "$HTTP_CODE" = "200"
-          jq -e '.ok == true and .opening_average.sample_count > 0 and .closing_average.sample_count > 0 and .reconstructed_result != null' /tmp/brti-settlement-test.json >/dev/null
+          jq -e '.ok == true and .one_per_second_boundary_readings.opening.sample_count == 60 and .one_per_second_boundary_readings.closing.sample_count == 60 and .one_per_second_boundary_readings.reconstructed_result != null' /tmp/brti-settlement-test.json >/dev/null
 
       - name: Test historical cutoff endpoint
         id: cutoff
