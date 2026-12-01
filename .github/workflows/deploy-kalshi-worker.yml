@@ -106,6 +106,29 @@ jobs:
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .markets_tested == 5 and .complete_60_sample_markets == 5' /tmp/brti-settlement-batch-test.json >/dev/null
 
+      - name: Cross-check reconstructed opening averages against Kalshi official strikes
+        env:
+          WORKER_URL: ${{ steps.worker.outputs.url }}
+        run: |
+          curl --silent --show-error --fail --max-time 25 \
+            "$WORKER_URL/cfbenchmarks-settlement-batch-test" \
+            --output /tmp/brti-settlement-batch-test.json
+          for TICKER in \
+            KXBTC15M-26SEP301945-45 \
+            KXBTC15M-26SEP301930-30 \
+            KXBTC15M-26SEP301915-15 \
+            KXBTC15M-26SEP301900-00 \
+            KXBTC15M-26SEP301845-45; do
+            curl --silent --show-error --fail --max-time 25 \
+              "$WORKER_URL/historical/markets/$TICKER" \
+              --output /tmp/market-detail.json
+            RECONSTRUCTED=$(jq -r --arg t "$TICKER" '.results[] | select(.ticker == $t) | .opening_60_second_average.average_rounded_2dp' /tmp/brti-settlement-batch-test.json)
+            OFFICIAL=$(jq -r '(.market // .).floor_strike' /tmp/market-detail.json)
+            MATCH=$(jq -n --argjson a "$RECONSTRUCTED" --argjson b "$OFFICIAL" '(($a - $b) | fabs) < 0.005')
+            echo "$TICKER reconstructed_open=$RECONSTRUCTED official_floor_strike=$OFFICIAL match=$MATCH"
+            test "$MATCH" = "true"
+          done
+
       - name: Test historical cutoff endpoint
         id: cutoff
         env:
