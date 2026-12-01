@@ -429,13 +429,20 @@ async function runBrtiHour(env, headers, hour) {
     const minuteBuckets = new Map();
     for (const record of records) {
       const minute = Math.floor(record.time / 60000) * 60000;
-      const bucket = minuteBuckets.get(minute) || { time: minute, sum: 0, sample_count: 0 };
+      const bucket = minuteBuckets.get(minute) || { time: minute, sum: 0, sample_count_200ms: 0, second_sum: 0, sample_count: 0 };
       bucket.sum += record.value;
-      bucket.sample_count++;
+      bucket.sample_count_200ms++;
+      if (record.time % 1000 === 0) {
+        bucket.second_sum += record.value;
+        bucket.sample_count++;
+      }
       minuteBuckets.set(minute, bucket);
     }
     const minuteRecords = [...minuteBuckets.values()].sort((a, b) => a.time - b.time)
-      .map(bucket => ({ time: bucket.time, value: bucket.sum / bucket.sample_count, sample_count: bucket.sample_count }));
+      .map(bucket => ({ time: bucket.time,
+        value: bucket.sample_count ? bucket.second_sum / bucket.sample_count : bucket.sum / bucket.sample_count_200ms,
+        sample_count: bucket.sample_count, sample_count_200ms: bucket.sample_count_200ms,
+        average_200ms: bucket.sum / bucket.sample_count_200ms }));
     const entry = { hour_utc: hour, fetched_at: new Date().toISOString(),
       source_records_found: records.length, records: minuteRecords };
     try {
