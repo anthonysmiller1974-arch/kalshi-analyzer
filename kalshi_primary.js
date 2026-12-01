@@ -1,4 +1,4 @@
-/* Isolated Kalshi-primary forecast layer. Coinbase is a display-only price clock. */
+/* BRTI-primary BTC direction forecasts. Kalshi contract quotes and Coinbase prices are display-only. */
 (()=>{
 "use strict";
 const API=(window.KALSHI_PROXY_URL||"https://api.elections.kalshi.com/trade-api/v2").replace(/\/$/,""),SERIES="KXBTC15M",STORE="kalshi_primary_model_v1";
