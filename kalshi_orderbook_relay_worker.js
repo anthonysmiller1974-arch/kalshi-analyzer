@@ -38,6 +38,13 @@ function allowedRoute(path, params) {
   if (path === "/cfbenchmarks-current-test" && [...params.keys()].length === 0) {
     return { path, brtiCurrentTest: true };
   }
+  if (path === "/brti/hour") {
+    if ([...params.keys()].some(key => key !== "timestamp")) return null;
+    const timestamp = params.get("timestamp") || "";
+    const ms = Date.parse(timestamp);
+    if (!Number.isFinite(ms) || ms % 3600000 !== 0 || ms > Date.now() + 3600000 || ms < Date.parse("2018-01-01T00:00:00Z")) return null;
+    return { path, brtiHour: true, hour: new Date(ms).toISOString() };
+  }
   if (path === "/cfbenchmarks-settlement-test" && [...params.keys()].length === 0) {
     return { path, brtiSettlementTest: true };
   }
@@ -375,6 +382,62 @@ async function runBrtiSettlementBatchTest(env, headers) {
   }
 }
 
+async function runBrtiHour(env, headers, hour) {
+  if (!env.BRTI_HISTORY) {
+    return json({ ok: false, stage: "storage", error: "BRTI_HISTORY KV binding is not configured" }, 503, headers);
+  }
+  const key = "brti:v1:" + hour;
+  try {
+    const cached = await env.BRTI_HISTORY.get(key, "json");
+    if (cached && Array.isArray(cached.records) && cached.records.length) {
+      return json({ ok: true, benchmark: "BRTI", hour_utc: hour, records_found: cached.records.length,
+        fetched_at: cached.fetched_at, cached: true, records: cached.records }, 200, headers);
+    }
+  } catch (error) {
+    return json({ ok: false, stage: "storage-read", error: String(error.message || error).slice(0, 200) }, 503, headers);
+  }
+  const path = "/trade-api/v2/cfbenchmarks/history/values";
+  try {
+    const authHeaders = await signKalshiRequest(env, String(Date.now()), path);
+    const url = new URL(CF_BENCHMARK_API + path);
+    url.searchParams.set("id", "BRTI");
+    url.searchParams.set("timespan", "HOUR");
+    url.searchParams.set("timestamp", hour);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    let upstream;
+    try {
+      upstream = await fetch(url.toString(), { method: "GET", headers: authHeaders, signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false } });
+    } finally { clearTimeout(timeout); }
+    const raw = await upstream.text();
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { return json({ ok: false, stage: "upstream-response", upstream_status: upstream.status,
+      response_preview: raw.slice(0, 1000) }, upstream.ok ? 502 : upstream.status, headers); }
+    if (!upstream.ok) return json({ ok: false, stage: "cfbenchmarks-api", upstream_status: upstream.status,
+      response: parsed }, upstream.status, headers);
+    const source = findLargestArray(parsed) || [];
+    const records = source.map(record => ({ time: Number(record && record.time), value: Number(record && record.value) }))
+      .filter(record => Number.isFinite(record.time) && Number.isFinite(record.value))
+      .sort((a, b) => a.time - b.time);
+    if (!records.length) return json({ ok: false, stage: "data-validation", error: "No usable BRTI time/value records returned",
+      top_level_fields: Object.keys(parsed || {}) }, 502, headers);
+    const entry = { hour_utc: hour, fetched_at: new Date().toISOString(), records };
+    try {
+      await env.BRTI_HISTORY.put(key, JSON.stringify(entry), { expirationTtl: 2592000 });
+    } catch (error) {
+      return json({ ok: false, stage: "storage-write", error: String(error.message || error).slice(0, 200),
+        records_found: records.length }, 503, headers);
+    }
+    return json({ ok: true, benchmark: "BRTI", hour_utc: hour, records_found: records.length,
+      fetched_at: entry.fetched_at, cached: false, records }, 200, headers);
+  } catch (error) {
+    return json({ ok: false, stage: "worker-signing-or-fetch",
+      error: String(error && error.message || "Unknown signing or network error").slice(0, 240) }, 500, headers);
+  }
+}
+
 async function runBrtiCurrentTest(env, headers) {
   const path = "/trade-api/v2/cfbenchmarks/values";
   const timestamp = String(Date.now());
@@ -459,6 +522,7 @@ export default {
     }
     if (route.brtiTest) return runBrtiHistoryTest(env, headers);
     if (route.brtiCurrentTest) return runBrtiCurrentTest(env, headers);
+    if (route.brtiHour) return runBrtiHour(env, headers, route.hour);
     if (route.brtiSettlementTest) return runBrtiSettlementTest(env, headers);
     if (route.brtiSettlementBatchTest) return runBrtiSettlementBatchTest(env, headers);
     const upstreamUrl = new URL(KALSHI_API + incoming.pathname);
