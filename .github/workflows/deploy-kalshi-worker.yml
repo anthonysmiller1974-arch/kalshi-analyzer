@@ -48,3 +48,19 @@ jobs:
           fi
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
+
+      - name: Test authenticated historical BRTI access
+        run: |
+          WORKER_URL="https://kalshi-analyzer.anthonysmiller1974.workers.dev"
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/brti-history-response.json --write-out "%{http_code}" \
+            "$WORKER_URL/cfbenchmarks-test")
+          echo "Historical diagnostic HTTP status: $HTTP_CODE"
+          if jq -e . /tmp/brti-history-response.json >/dev/null 2>&1; then
+            jq '{ok, test, benchmark, requested_hour_utc, upstream_status, records_found, stage, error, response}' /tmp/brti-history-response.json
+          else
+            head -c 1200 /tmp/brti-history-response.json
+            echo
+          fi
+          test "$HTTP_CODE" = "200"
+          jq -e '.ok == true and .upstream_status == 200' /tmp/brti-history-response.json >/dev/null
