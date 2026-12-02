@@ -64,3 +64,19 @@ jobs:
           fi
           test "$HTTP_CODE" = "200"
           jq -e '.ok == true and .upstream_status == 200' /tmp/brti-history-response.json >/dev/null
+
+      - name: Test the analyzer's public 15-minute market lookup route
+        run: |
+          WORKER_URL="https://kalshi-analyzer.anthonysmiller1974.workers.dev"
+          HTTP_CODE=$(curl --silent --show-error --max-time 20 \
+            --output /tmp/markets-response.json --write-out "%{http_code}" \
+            "$WORKER_URL/markets?series_ticker=KXBTC15M&status=open&limit=5")
+          echo "Market lookup HTTP status: $HTTP_CODE"
+          if jq -e . /tmp/markets-response.json >/dev/null 2>&1; then
+            jq '{error, detail, market_count: (.markets | length), sample_markets: [.markets[:3][]? | {ticker, status, close_time, floor_strike_dollars, yes_bid_dollars, yes_ask_dollars}]}' /tmp/markets-response.json
+          else
+            head -c 1200 /tmp/markets-response.json
+            echo
+          fi
+          test "$HTTP_CODE" = "200"
+          jq -e '(.markets | type) == "array" and (.markets | length) > 0' /tmp/markets-response.json >/dev/null
