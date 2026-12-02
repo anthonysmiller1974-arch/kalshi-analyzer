@@ -1,0 +1,50 @@
+name: Deploy Kalshi Worker and test BRTI access
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "kalshi_orderbook_relay_worker.js"
+      - "wrangler.toml"
+      - ".github/workflows/deploy-kalshi-worker.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify Cloudflare deployment credentials exist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Missing repository secret CLOUDFLARE_ACCOUNT_ID"; exit 1; }
+
+      - name: Deploy read-only Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+
+      - name: Test authenticated current BRTI access
+        run: |
+          WORKER_URL="https://kalshi-analyzer.anthonysmiller1974.workers.dev"
+          HTTP_CODE=$(curl --silent --show-error --max-time 25 \
+            --output /tmp/brti-current-response.json --write-out "%{http_code}" \
+            "$WORKER_URL/cfbenchmarks-current-test")
+          echo "Worker diagnostic HTTP status: $HTTP_CODE"
+          if jq -e . /tmp/brti-current-response.json >/dev/null 2>&1; then
+            jq '{ok, test, benchmark, upstream_status, records_found, stage, error, response, response_preview}' /tmp/brti-current-response.json
+          else
+            head -c 1200 /tmp/brti-current-response.json
+            echo
+          fi
+          test "$HTTP_CODE" = "200"
+          jq -e '.ok == true and .upstream_status == 200' /tmp/brti-current-response.json >/dev/null
