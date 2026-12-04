@@ -58,6 +58,12 @@ function allowedRoute(path, params) {
   if (path === "/historical/cutoff" && [...params.keys()].length === 0) {
     return { path, historicalCutoff: true };
   }
+  if (path === "/ws/kalshi") {
+    if ([...params.keys()].some(key => key !== "ticker")) return null;
+    const ticker = params.get("ticker") || "";
+    if (!validTicker(ticker)) return null;
+    return { path, kalshiWs: true, ticker: ticker.toUpperCase() };
+  }
   if (path === "/markets") {
     if (params.get("series_ticker") !== "KXBTC15M") return null;
     return { path };
@@ -568,6 +574,63 @@ async function runBrtiCurrentTest(env, headers) {
   }
 }
 
+async function proxyKalshiWebSocket(request, env, ticker) {
+  const path = "/trade-api/ws/v2";
+  const timestamp = String(Date.now());
+  let authHeaders;
+  try {
+    authHeaders = await signKalshiRequest(env, timestamp, path);
+  } catch (error) {
+    return json({ error: "Kalshi WebSocket authentication setup failed", detail: String(error.message || error).slice(0, 180) }, 502, corsHeaders(request.headers.get("Origin") || ""));
+  }
+
+  const pair = new WebSocketPair();
+  const client = pair[0];
+  const server = pair[1];
+  server.accept();
+
+  try {
+    const upstreamResponse = await fetch("https://api.elections.kalshi.com" + path, {
+      method: "GET",
+      headers: { ...authHeaders, "Upgrade": "websocket" }
+    });
+    const upstream = upstreamResponse.webSocket;
+    if (!upstream) {
+      server.close(1011, "Kalshi WebSocket upgrade failed");
+      return json({ error: "Kalshi WebSocket upgrade failed", upstream_status: upstreamResponse.status }, 502,
+        corsHeaders(request.headers.get("Origin") || ""));
+    }
+    upstream.accept();
+
+    const closeBoth = (code, reason) => {
+      try { server.close(code || 1000, reason || ""); } catch {}
+      try { upstream.close(code || 1000, reason || ""); } catch {}
+    };
+    server.addEventListener("message", event => {
+      try { upstream.send(event.data); } catch { closeBoth(1011, "Upstream send failed"); }
+    });
+    upstream.addEventListener("message", event => {
+      try { server.send(event.data); } catch { closeBoth(1011, "Client send failed"); }
+    });
+    server.addEventListener("close", event => {
+      try { upstream.close(event.code || 1000, event.reason || ""); } catch {}
+    });
+    upstream.addEventListener("close", event => {
+      try { server.close(event.code || 1000, event.reason || ""); } catch {}
+    });
+    server.addEventListener("error", () => closeBoth(1011, "Client WebSocket error"));
+    upstream.addEventListener("error", () => closeBoth(1011, "Kalshi WebSocket error"));
+
+    // The browser sends the subscribe command after this authenticated,
+    // server-side handshake. The ticker is validated before the tunnel opens.
+    return new Response(null, { status: 101, webSocket: client });
+  } catch (error) {
+    try { server.close(1011, "Kalshi connection failed"); } catch {}
+    return json({ error: "Kalshi WebSocket connection failed", detail: String(error.message || error).slice(0, 180) }, 502,
+      corsHeaders(request.headers.get("Origin") || ""));
+  }
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -577,6 +640,12 @@ export default {
     }
     if (request.method === "OPTIONS") {
       return reply(null, 204, headers);
+    }
+    if (request.method === "GET" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const wsUrl = new URL(request.url);
+      const wsRoute = allowedRoute(wsUrl.pathname, wsUrl.searchParams);
+      if (!wsRoute || !wsRoute.kalshiWs) return json({ error: "WebSocket route or market not allowed" }, 400, headers);
+      return proxyKalshiWebSocket(request, env, wsRoute.ticker);
     }
     if (request.method !== "GET") {
       return json({ error: "GET only; this proxy cannot place trades" }, 405, headers);
