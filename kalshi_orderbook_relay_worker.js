@@ -607,7 +607,22 @@ async function proxyKalshiWebSocket(request, env, ticker) {
       try { upstream.close(code || 1000, reason || ""); } catch {}
     };
     server.addEventListener("message", event => {
-      try { upstream.send(event.data); } catch { closeBoth(1011, "Upstream send failed"); }
+      try {
+        const command = JSON.parse(event.data);
+        const requestedMarkets = command && command.params && command.params.market_tickers;
+        const channels = command && command.params && command.params.channels;
+        const isAllowedSubscribe = command && command.cmd === "subscribe" &&
+          Array.isArray(channels) && channels.length === 1 && channels[0] === "orderbook_delta" &&
+          Array.isArray(requestedMarkets) && requestedMarkets.length === 1 &&
+          String(requestedMarkets[0]).toUpperCase() === ticker;
+        if (!isAllowedSubscribe) {
+          closeBoth(1008, "Only the validated BTC 15-minute order book subscription is allowed");
+          return;
+        }
+        upstream.send(event.data);
+      } catch {
+        closeBoth(1008, "Invalid WebSocket subscription command");
+      }
     });
     upstream.addEventListener("message", event => {
       try { server.send(event.data); } catch { closeBoth(1011, "Client send failed"); }
