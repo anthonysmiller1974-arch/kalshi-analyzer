@@ -62,6 +62,17 @@ function allowedRoute(path, params) {
     if (params.get("series_ticker") !== "KXBTC15M") return null;
     return { path };
   }
+  if (path === "/markets/trades") {
+    const allowedParams = new Set(["ticker", "limit", "cursor"]);
+    if ([...params.keys()].some(key => !allowedParams.has(key))) return null;
+    const ticker = params.get("ticker") || "";
+    if (!validTicker(ticker)) return null;
+    const limit = params.get("limit");
+    if (limit !== null && (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 1000)) return null;
+    const cursor = params.get("cursor");
+    if (cursor !== null && cursor.length > 2048) return null;
+    return { path };
+  }
   if (path === "/markets/candlesticks") {
     const tickers = (params.get("market_tickers") || "").split(",").filter(Boolean);
     if (!tickers.length || tickers.length > 20 || !tickers.every(validTicker)) return null;
