@@ -21,7 +21,7 @@
 <button id="save" disabled>Save log</button>
 </section>
 <section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
-<p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Leave this page open for up to a minute if the market is quiet.</p>
+<p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Early connection test: discovery begins five minutes before handover. Start recording before that point and continue two minutes after handover.</p>
 </main>
 <script src="kalshi-worker-config.js"></script>
 <script>
@@ -72,7 +72,7 @@
       capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time});
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
       selectedTicker = market.ticker;
-      clearTimeout(probeTimer); probeTimer=setTimeout(()=>earlyProbe(run,market),Math.max(0,Date.parse(market.close_time)-Date.now()-60000));
+      clearTimeout(probeTimer); probeTimer=setTimeout(()=>earlyProbe(run,market),Math.max(0,Date.parse(market.close_time)-Date.now()-300000));
       log('Selected market ' + market.ticker);
       const wsUrl = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws/kalshi?ticker=' + encodeURIComponent(market.ticker);
       const socket = new WebSocket(wsUrl); ws = socket;
