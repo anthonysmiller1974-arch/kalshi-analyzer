@@ -18,6 +18,7 @@
 <dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
 <button id="start">Start test</button>
 <button id="stop" disabled>Stop</button>
+<button id="save" disabled>Save log</button>
 </section>
 <section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
 <p class="muted">A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Leave this page open for up to a minute if the market is quiet.</p>
@@ -27,12 +28,25 @@
 (() => {
   const $ = id => document.getElementById(id);
   let ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
+  let capturedEvents = [], selectedTicker = '', captureStartedAt = null;
   const logLines = [];
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
   function log(message) { logLines.unshift(new Date().toISOString() + '  ' + message); $('log').textContent = logLines.slice(0, 14).join('\n'); }
+  function saveLog() {
+    if (!capturedEvents.length) return;
+    const exportData = {source:'Kalshi WebSocket test page', market_ticker:selectedTicker, capture_started_at:captureStartedAt, exported_at:new Date().toISOString(), message_count:capturedEvents.length, events:capturedEvents};
+    const blob = new Blob([JSON.stringify(exportData, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeTicker = (selectedTicker || 'kalshi').replace(/[^A-Za-z0-9_-]/g, '_');
+    a.href = url; a.download = 'kalshi-ws-log-' + safeTicker + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    log('Saved ' + capturedEvents.length + ' captured messages as JSON');
+  }
   function stopSocket() { stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
     stopSocket(); stopped = false; total = deltaCount = tickerCount = 0;
+    capturedEvents = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
     $('count').textContent = '0'; $('deltas').textContent = '0'; $('tickers').textContent = '0'; $('last').textContent = '—'; $('log').textContent = 'Starting…';
     $('start').disabled = true; $('stop').disabled = false; status('Finding the current open BTC 15-minute market…');
     try {
@@ -47,6 +61,7 @@
         .sort((a,b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
       if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields: ' + Object.keys(markets[0] || {}).join(', '));
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
+      selectedTicker = market.ticker;
       log('Selected market ' + market.ticker);
       const wsUrl = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws/kalshi?ticker=' + encodeURIComponent(market.ticker);
       ws = new WebSocket(wsUrl);
@@ -65,6 +80,8 @@
         let parsed;
         try { parsed = JSON.parse(event.data); } catch { parsed = null; }
         const type = parsed && (parsed.type || parsed.msg && parsed.msg.type || parsed.channel) || 'unclassified';
+        capturedEvents.push({received_at:new Date().toISOString(), event_type:type, raw:typeof event.data === 'string' ? event.data : String(event.data)});
+        $('save').disabled = false;
         if (String(type).includes('orderbook_delta')) { deltaCount++; $('deltas').textContent = String(deltaCount); }
         if (String(type).includes('ticker')) { tickerCount++; $('tickers').textContent = String(tickerCount); }
         const raw = typeof event.data === 'string' ? event.data : '[non-text message]';
@@ -80,6 +97,7 @@
   }
   $('start').addEventListener('click', start);
   $('stop').addEventListener('click', stopSocket);
+  $('save').addEventListener('click', saveLog);
 })();
 </script>
 </body>
