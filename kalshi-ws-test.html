@@ -16,11 +16,11 @@
 <section>
 <div id="status" class="status">Ready — tap Start test</div>
 <dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Trade events</dt><dd id="trades">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
-<button id="start">Start test</button>
+<label style="display:block;margin:8px 0"><input type="checkbox" id="external" checked> Record Coinbase + Kraken BTC/USD (phase 2)</label><button id="start">Start test</button>
 <button id="stop" disabled>Stop</button>
 <button id="save" disabled>Save summary</button> <button id="gzip">Save full gzip</button> <button id="raw">Save raw JSON</button>
 </section>
-<section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
+<section><strong>External feeds</strong><div id="externalStatus" class="muted">Not started</div><div id="externalPrices" class="muted">—</div></section><section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
 <p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Early connection test: discovery begins five minutes before handover. Start recording before that point and continue two minutes after handover. Stop, then Save summary for a small upload; full gzip and raw JSON are optional.</p>
 </main>
 <script src="kalshi-worker-config.js"></script>
@@ -30,6 +30,64 @@
   let probeTimer = null, probe = null, probeTicker = '', probeClose = 0, timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0, tradeCount = 0;
   let capturedEvents = [], selectedTicker = '', captureStartedAt = null;
   const logLines = [];
+  let externalSockets=[],externalTimers=[],externalRun=0;
+  const externalPrice={coinbase:null,kraken:null};
+  function recordExternal(source,kind,data={}) {
+    capturedEvents.push({received_at:new Date().toISOString(),received_epoch_ms:Date.now(),received_mono_ms:performance.now(),event_type:'external_'+kind,source,market_ticker:selectedTicker,...data});
+    $('save').disabled=false;
+  }
+  function stopExternal() {
+    externalRun++;
+    for(const t of externalTimers)clearTimeout(t);
+    externalTimers=[];
+    for(const sock of externalSockets){try{sock.close(1000,'Test stopped')}catch{}}
+    externalSockets=[];
+    $('externalStatus').textContent='External feeds stopped';
+  }
+  function startExternal(run) {
+    const extRun=++externalRun;
+    const sources=[
+      {name:'coinbase',url:'wss://ws-feed.exchange.coinbase.com',subscribe:{type:'subscribe',product_ids:['BTC-USD'],channels:['ticker']}},
+      {name:'kraken',url:'wss://ws.kraken.com/v2',subscribe:{method:'subscribe',params:{channel:'ticker',symbol:['BTC/USD'],event_trigger:'trades'}}}
+    ];
+    for(const src of sources){
+      const connectFeed=()=>{
+        if(stopped||run!==generation||extRun!==externalRun)return;
+        let sock;
+        try{sock=new WebSocket(src.url)}catch(e){recordExternal(src.name,'error',{error:String(e)});return}
+        externalSockets.push(sock);
+        sock.onopen=()=>{if(stopped||extRun!==externalRun)return;recordExternal(src.name,'open');sock.send(JSON.stringify(src.subscribe));};
+        sock.onmessage=ev=>{
+          if(stopped||extRun!==externalRun)return;
+          const received_at=new Date().toISOString(),received_epoch_ms=Date.now(),received_mono_ms=performance.now();
+          let msg;try{msg=JSON.parse(ev.data)}catch{return}
+          let price=null,source_timestamp=null;
+          if(src.name==='coinbase'&&msg.type==='ticker'&&msg.product_id==='BTC-USD'){
+            price=Number(msg.price);source_timestamp=msg.time||null;
+          }
+          if(src.name==='kraken'&&msg.channel==='ticker'&&Array.isArray(msg.data)){
+            const tick=msg.data.find(v=>v.symbol==='BTC/USD');
+            if(tick){price=Number(tick.last);source_timestamp=tick.timestamp||null;}
+          }
+          if(Number.isFinite(price)&&price>0){
+            capturedEvents.push({received_at,received_epoch_ms,received_mono_ms,event_type:'external_price',source:src.name,market_ticker:selectedTicker,price_usd:price,source_timestamp,raw:ev.data});
+            externalPrice[src.name]=price;
+            $('externalPrices').textContent='Coinbase: '+(externalPrice.coinbase??'—')+' | Kraken: '+(externalPrice.kraken??'—')+' USD';
+            $('save').disabled=false;
+          }else if(msg.type==='error'||msg.error){recordExternal(src.name,'protocol_error',{raw:ev.data.slice(0,1000)});}
+        };
+        sock.onerror=()=>{if(!stopped&&extRun===externalRun)recordExternal(src.name,'error');};
+        sock.onclose=ev=>{
+          if(stopped||extRun!==externalRun)return;
+          recordExternal(src.name,'close',{code:ev.code,reason:ev.reason});
+          externalTimers.push(setTimeout(connectFeed,1500));
+        };
+      };
+      connectFeed();
+    }
+    $('externalStatus').textContent='Coinbase + Kraken feeds enabled';
+  }
+
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
   function log(message) { logLines.unshift(new Date().toISOString() + '  ' + message); logLines.length = Math.min(logLines.length,14); $('log').textContent = logLines.slice(0, 14).join('\n'); }
   function download(blob,kind,ext) {
@@ -38,7 +96,7 @@
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),30000);
   }
   function metadata() {
-    return {source:'Kalshi WebSocket test page',market_ticker:selectedTicker,market_tickers:[...marketsSeen],capture_started_at:captureStartedAt,exported_at:new Date().toISOString(),message_count:capturedEvents.length,stopped};
+    return {source:'Kalshi WebSocket test page',market_ticker:selectedTicker,market_tickers:[...marketsSeen],capture_started_at:captureStartedAt,external_feeds_enabled:$('external').checked,clock_note:'Device wall clock and performance monotonic timestamps recorded; cross-source comparisons require clock-offset checks.',exported_at:new Date().toISOString(),message_count:capturedEvents.length,stopped};
   }
   function saveLog() {
     if(!capturedEvents.length)return;
@@ -76,12 +134,13 @@
       else{download(blob,'log','.json');log('Saved raw JSON');}
     }catch(e){log('Export failed: '+e.message);}
   }
-  function stopSocket() { generation++; clearTimeout(timer); clearTimeout(probeTimer); if(probe){probe.close(1000,'Test stopped');probe=null;} probeTicker=''; stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
+  function stopSocket() { stopExternal(); generation++; clearTimeout(timer); clearTimeout(probeTimer); if(probe){probe.close(1000,'Test stopped');probe=null;} probeTicker=''; stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
     stopSocket(); stopped = false; total = deltaCount = tickerCount = tradeCount = 0;
     capturedEvents = []; marketsSeen = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
     $('count').textContent = '0'; $('deltas').textContent = '0'; $('tickers').textContent = '0'; $('trades').textContent = '0'; $('last').textContent = '—'; $('log').textContent = 'Starting…';
     $('start').disabled = true; $('stop').disabled = false; status('Finding the current open BTC 15-minute market…');
+    if($('external').checked)startExternal(generation);
     await connect(generation);
   }
   async function connect(run) {
@@ -102,7 +161,7 @@
       if(probe && probeTicker===market.ticker){ const p=probe; setTimeout(()=>{if(probe===p){capturedEvents.push({received_at:new Date().toISOString(),event_type:'early_probe_retired',market_ticker:market.ticker,reason:'Scheduled primary overlap ended'});probe=null;p.close(1000,'Primary connection established');}},10000); }
       const previous = ws; ws = null; if (previous) {capturedEvents.push({received_at:new Date().toISOString(),event_type:'primary_retired',market_ticker:selectedTicker,reason:'Rollover or reconnect'});previous.close(1000,'Rollover');}
       if (!marketsSeen.includes(market.ticker)) marketsSeen.push(market.ticker);
-      capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time});
+      capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time,market_metadata:market});
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
       selectedTicker = market.ticker;
       clearTimeout(probeTimer); probeTimer=setTimeout(()=>earlyProbe(run,market),Math.max(0,Date.parse(market.close_time)-Date.now()-300000));
@@ -125,7 +184,7 @@
         let parsed;
         try { parsed = JSON.parse(event.data); } catch { parsed = null; }
         const type = parsed && (parsed.type || parsed.msg && parsed.msg.type || parsed.channel) || 'unclassified';
-        capturedEvents.push({received_at:new Date().toISOString(), event_type:type, market_ticker:market.ticker, raw:typeof event.data === 'string' ? event.data : String(event.data)});
+        capturedEvents.push({received_at:new Date().toISOString(),received_epoch_ms:Date.now(),received_mono_ms:performance.now(), event_type:type, market_ticker:market.ticker, raw:typeof event.data === 'string' ? event.data : String(event.data)});
         $('save').disabled = false;
         if (String(type).includes('orderbook_delta')) { deltaCount++; $('deltas').textContent = String(deltaCount); }
         if (String(type).includes('ticker')) { tickerCount++; $('tickers').textContent = String(tickerCount); }
@@ -146,7 +205,7 @@
     const close=Date.parse(market.close_time), nextClose=close+900000;
     if(Date.now()>close+10000) return;
     const base=window.KALSHI_PROXY_URL;
-    const record=(event_type,extra={})=>{capturedEvents.push({received_at:new Date().toISOString(),event_type,market_ticker:probeTicker,...extra});$('save').disabled=false;};
+    const record=(event_type,extra={})=>{capturedEvents.push({received_at:new Date().toISOString(),received_epoch_ms:Date.now(),received_mono_ms:performance.now(),event_type,market_ticker:probeTicker,...extra});$('save').disabled=false;};
     try {
       const response=await fetch(base+'/markets?series_ticker=KXBTC15M&limit=1000',{cache:'no-store'});
       if(!response.ok) throw Error('HTTP '+response.status);
@@ -157,7 +216,7 @@
       if(probe && probe.readyState<2) return;
       probeTicker=next.ticker; probeClose=nextClose;
       if(!marketsSeen.includes(next.ticker)) marketsSeen.push(next.ticker);
-      record('early_probe_selected',{market_status:next.status,close_time:next.close_time});
+      record('early_probe_selected',{market_status:next.status,close_time:next.close_time,market_metadata:next});
       const p=new WebSocket(base.replace(/^https:/,'wss:').replace(/^http:/,'ws:')+'/ws/kalshi?ticker='+encodeURIComponent(next.ticker)); probe=p;
       const valid=()=>!stopped&&run===generation&&probe===p;
       p.onopen=()=>{if(!valid())return;record('early_probe_open');p.send(JSON.stringify({id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker','trade'],market_tickers:[next.ticker]}}));};
