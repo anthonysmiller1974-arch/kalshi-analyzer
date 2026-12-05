@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Moto G unattended recorder, v0.2 (feed diagnostics). Read-only. Node 20+ and npm package "ws".
+// Moto G unattended recorder, v0.3 (continuous archive + transition excerpts). Read-only. Node 20+ and npm package "ws".
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), zlib=require('node:zlib');
 const WebSocket=require('ws');
@@ -11,33 +11,75 @@ const sources=[
  {id:'coinbase',url:'wss://ws-feed.exchange.coinbase.com',sub:{type:'subscribe',product_ids:['BTC-USD'],channels:['ticker']}},
  {id:'kraken',url:'wss://ws.kraken.com/v2',sub:{method:'subscribe',params:{channel:'ticker',symbol:['BTC/USD'],event_trigger:'trades'}}}
 ];
-const openFiles=new Map(); const retries=new Map();
+const openFiles=new Map();
+let stopping=false, closing=Promise.resolve(), lastSlot=null;
+const completed=new Set();
+const EXCERPTS=path.join(OUT,'excerpts');fs.mkdirSync(EXCERPTS,{recursive:true});
+const stamp=ms=>new Date(ms).toISOString().replace(/[:.]/g,'-');
+function finalize(rec){
+ return new Promise(resolve=>{
+  rec.gzip.once('error',err=>{say('Gzip error',err.message);resolve();});
+  rec.stream.once('error',err=>{say('File error',err.message);resolve();});
+  rec.stream.once('finish',()=>{try{fs.renameSync(rec.part,rec.final);completed.add(rec.slot);say('Completed',path.basename(rec.final),rec.count,'events');}catch(e){say('Finalize error',e.message);}resolve();});
+  rec.gzip.end();
+ });
+}
+function excerptFor(boundary){
+ const a=path.join(OUT,'BTC-'+stamp(boundary-900000)+'.jsonl.gz');
+ const b=path.join(OUT,'BTC-'+stamp(boundary)+'.jsonl.gz');
+ if(!fs.existsSync(a)||!fs.existsSync(b))return;
+ const dest=path.join(EXCERPTS,'OPEN-'+stamp(boundary)+'.jsonl.gz');
+ if(fs.existsSync(dest))return;
+ const part=dest+'.part';
+ const output=fs.createWriteStream(part,{flags:'wx'});
+ const zip=zlib.createGzip({level:1});zip.pipe(output);
+ let pending=2, count=0, failed=false;
+ function finish(){if(--pending===0){zip.end();}}
+ for(const file of [a,b]){
+  const readline=require('node:readline');
+  const input=fs.createReadStream(file), gunzip=zlib.createGunzip();
+  const lines=readline.createInterface({input:input.pipe(gunzip),crlfDelay:Infinity});
+  lines.on('line',line=>{
+   try{const x=JSON.parse(line);const t=x.received_epoch_ms;
+    if(t>=boundary-60000&&t<boundary+60000){zip.write(line+'\n');count++;}
+   }catch(e){failed=true;}
+  });
+  lines.on('close',finish);
+  lines.on('error',e=>{failed=true;say('Excerpt read error',e.message);finish();});
+  gunzip.on('error',e=>{failed=true;say('Excerpt gzip error',e.message);});
+ }
+ output.on('finish',()=>{if(failed){say('Excerpt incomplete',dest);return;}try{fs.renameSync(part,dest);say('Excerpt ready',path.basename(dest),count,'events');}catch(e){say('Excerpt rename error',e.message);}});
+ output.on('error',e=>say('Excerpt output error',e.message));
+}
+
 const stats=new Map();
 function stat(id){if(!stats.has(id))stats.set(id,{messages:0,prices:0,opens:0,closes:0,lastMessage:null,lastPrice:null,lastError:null});return stats.get(id);}
 const iso=()=>new Date().toISOString();
 const say=(...v)=>console.log(iso(),...v);
 function windowStart(ms){return Math.floor(ms/900000)*900000;}
-function segmentFor(ms){ // window ending at rollover; keep 5m before to 2m after
- const slot=windowStart(ms);
- return ms-slot<120000 ? slot : slot+900000;
-}
 function write(event){
- const ms=Date.now(), target=segmentFor(ms);
- let rec=openFiles.get(target);
+ if(stopping)return;
+ const ms=Date.now(),slot=windowStart(ms);
+ if(lastSlot!==null&&slot!==lastSlot){
+  for(const [key,rec] of openFiles){if(key!==slot){openFiles.delete(key);closing=closing.then(()=>finalize(rec)).then(()=>excerptFor(slot));}}
+ }
+ lastSlot=slot;
+ let rec=openFiles.get(slot);
  if(!rec){
-  const name='kalshi-auto-'+new Date(target).toISOString().replace(/[:.]/g,'-')+'.jsonl.gz';
-  const stream=fs.createWriteStream(path.join(OUT,name),{flags:'a'});
-  const gzip=zlib.createGzip({level:1});
-  gzip.pipe(stream);
-  rec={gzip,stream,count:0};openFiles.set(target,rec);
-  say('Recording',name);
+  let suffix=0,final,part;
+  do{const extra=suffix?'_restart'+suffix:'';final=path.join(OUT,'BTC-'+stamp(slot)+extra+'.jsonl.gz');part=final+'.part';suffix++;}while(fs.existsSync(final)||fs.existsSync(part));
+  const stream=fs.createWriteStream(part,{flags:'wx'});
+  const gzip=zlib.createGzip({level:1});gzip.pipe(stream);
+  stream.on('error',err=>say('Recording file error',err.message));
+  gzip.on('error',err=>say('Recording gzip error',err.message));
+  rec={gzip,stream,slot,final,part,count:0};openFiles.set(slot,rec);
+  say('Recording',path.basename(final));
  }
  rec.gzip.write(JSON.stringify({received_at:iso(),received_epoch_ms:ms,received_mono_ms:Number(process.hrtime.bigint()/1000000n),...event})+'\n');
  rec.count++;
- for(const [key,old] of openFiles)if(key!==target){old.gzip.end();openFiles.delete(key);say('Closed segment',new Date(key).toISOString(),old.count,'events');}
 }
 function connect(id,url,subscription,marketTicker){
- if(sockets.has(id))return;
+ if(stopping||sockets.has(id))return;
  const ws=new WebSocket(url,{handshakeTimeout:15000});
  const state={ws,id,marketTicker,started:Date.now(),opened:null,lastMessage:null};sockets.set(id,state);
  const metric=stat(id);
@@ -63,6 +105,7 @@ function connect(id,url,subscription,marketTicker){
   const detail={connection:id,code,reason:reason.toString(),connected_ms:state.opened?Date.now()-state.opened:null,ms_since_last_message:state.lastMessage?Date.now()-state.lastMessage:null};
   record('socket_close',detail);
   say('Disconnected',id,'code',code,'duration_ms',detail.connected_ms,'last_message_ms',detail.ms_since_last_message);
+  if(stopping)return;
   if(id.startsWith('kalshi:')){const active=[current?.ticker,next?.ticker].includes(marketTicker);if(active)setTimeout(()=>kalshiConnect(marketTicker),1500);}
   else setTimeout(()=>connect(id,url,subscription),1500);
  });
@@ -74,6 +117,7 @@ function kalshiConnect(ticker){
   {id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker','trade'],market_tickers:[ticker]}},ticker);
 }
 async function discover(){
+ if(stopping)return;
  const now=Date.now();
  if(now-lastDiscovery<10000)return;lastDiscovery=now;
  try{
@@ -100,12 +144,22 @@ async function discover(){
  }catch(err){write({event_type:'discovery_error',error:String(err.message)});say('Discovery error:',err.message);}
 }
 for(const src of sources)connect(src.id,src.url,src.sub);
-discover();setInterval(discover,10000);
-setInterval(()=>{
+discover();const discoveryTimer=setInterval(discover,10000);
+const heartbeatTimer=setInterval(()=>{
  const feeds=Array.from(stats,([id,m])=>({id,connected:sockets.get(id)?.ws.readyState===WebSocket.OPEN,messages:m.messages,prices:m.prices,opens:m.opens,closes:m.closes,lastMessage:m.lastMessage,lastPrice:m.lastPrice,lastError:m.lastError}));
  say('Heartbeat; sockets',sockets.size,'recordings',openFiles.size,JSON.stringify(feeds));
  write({event_type:'feed_health',feeds});
 },60000);
-function shutdown(){say('Stopping');for(const state of sockets.values())state.ws.terminate();for(const rec of openFiles.values())rec.gzip.end();setTimeout(()=>process.exit(0),1000);}
+async function shutdown(){
+ if(stopping)return;
+ stopping=true;say('Stopping cleanly');
+ clearInterval(discoveryTimer);clearInterval(heartbeatTimer);
+ for(const state of sockets.values()){state.ws.removeAllListeners();state.ws.terminate();}
+ sockets.clear();
+ for(const rec of openFiles.values())closing=closing.then(()=>finalize(rec));
+ openFiles.clear();
+ await closing;
+ say('All recording streams closed');process.exit(0);
+}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
-process.on('uncaughtException',err=>{say('Fatal:',err.stack);process.exit(1);});
+process.on('uncaughtException',err=>{say('Fatal:',err.stack);shutdown();});
