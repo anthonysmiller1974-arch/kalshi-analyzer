@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Moto G unattended recorder, v0.1. Read-only. Node 20+ and npm package "ws".
+// Moto G unattended recorder, v0.2 (feed diagnostics). Read-only. Node 20+ and npm package "ws".
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), zlib=require('node:zlib');
 const WebSocket=require('ws');
@@ -12,6 +12,8 @@ const sources=[
  {id:'kraken',url:'wss://ws.kraken.com/v2',sub:{method:'subscribe',params:{channel:'ticker',symbol:['BTC/USD'],event_trigger:'trades'}}}
 ];
 const openFiles=new Map(); const retries=new Map();
+const stats=new Map();
+function stat(id){if(!stats.has(id))stats.set(id,{messages:0,prices:0,opens:0,closes:0,lastMessage:null,lastPrice:null,lastError:null});return stats.get(id);}
 const iso=()=>new Date().toISOString();
 const say=(...v)=>console.log(iso(),...v);
 function windowStart(ms){return Math.floor(ms/900000)*900000;}
@@ -37,23 +39,30 @@ function write(event){
 function connect(id,url,subscription,marketTicker){
  if(sockets.has(id))return;
  const ws=new WebSocket(url,{handshakeTimeout:15000});
- const state={ws,id,marketTicker};sockets.set(id,state);
+ const state={ws,id,marketTicker,started:Date.now(),opened:null,lastMessage:null};sockets.set(id,state);
+ const metric=stat(id);
  const record=(type,extra={})=>write({event_type:type,source:id,market_ticker:marketTicker||current?.ticker||null,...extra});
- ws.on('open',()=>{record('socket_open');ws.send(JSON.stringify(subscription));});
+ ws.on('open',()=>{state.opened=Date.now();metric.opens++;record('socket_open',{connection:id});say('Connected',id);ws.send(JSON.stringify(subscription));});
  ws.on('message',buffer=>{
   const raw=buffer.toString();let msg;
+  state.lastMessage=Date.now();metric.lastMessage=iso();metric.messages++;
   try{msg=JSON.parse(raw)}catch{record('parse_error',{raw:raw.slice(0,500)});return;}
   if(marketTicker){record(msg.type||'unclassified',{connection:id,raw});return;}
   let price=null,source_timestamp=null;
   if(id==='coinbase'&&msg.type==='ticker'&&msg.product_id==='BTC-USD'){price=Number(msg.price);source_timestamp=msg.time||null;}
   if(id==='kraken'&&msg.channel==='ticker'&&Array.isArray(msg.data)){const tick=msg.data.find(v=>v.symbol==='BTC/USD');if(tick){price=Number(tick.last);source_timestamp=tick.timestamp||null;}}
-  if(Number.isFinite(price)&&price>0)record('external_price',{price_usd:price,source_timestamp,raw});
-  else if(msg.error||msg.type==='error')record('external_protocol_error',{raw:raw.slice(0,1000)});
+  if(Number.isFinite(price)&&price>0){metric.prices++;metric.lastPrice=iso();record('external_price',{price_usd:price,source_timestamp,raw});}
+  else if(msg.error||msg.type==='error'){metric.lastError=raw.slice(0,500);record('external_protocol_error',{raw:raw.slice(0,1000)});say('Feed protocol error',id,raw.slice(0,200));}
+  else if(metric.messages<=3){record('external_unrecognized',{raw:raw.slice(0,1000)});say('Feed message',id,raw.slice(0,180));}
  });
- ws.on('error',err=>record('socket_error',{error:String(err.message)}));
+ ws.on('error',err=>{metric.lastError=String(err.message);record('socket_error',{error:String(err.message),connection:id});say('Socket error',id,err.message);});
+ ws.on('unexpected-response',(_req,res)=>{metric.lastError='HTTP '+res.statusCode;record('socket_http_error',{connection:id,status:res.statusCode});say('WebSocket HTTP',id,res.statusCode);});
  ws.on('close',(code,reason)=>{
   if(sockets.get(id)===state)sockets.delete(id);
-  record('socket_close',{code,reason:reason.toString()});
+  metric.closes++;
+  const detail={connection:id,code,reason:reason.toString(),connected_ms:state.opened?Date.now()-state.opened:null,ms_since_last_message:state.lastMessage?Date.now()-state.lastMessage:null};
+  record('socket_close',detail);
+  say('Disconnected',id,'code',code,'duration_ms',detail.connected_ms,'last_message_ms',detail.ms_since_last_message);
   if(id.startsWith('kalshi:')){const active=[current?.ticker,next?.ticker].includes(marketTicker);if(active)setTimeout(()=>kalshiConnect(marketTicker),1500);}
   else setTimeout(()=>connect(id,url,subscription),1500);
  });
@@ -92,7 +101,11 @@ async function discover(){
 }
 for(const src of sources)connect(src.id,src.url,src.sub);
 discover();setInterval(discover,10000);
-setInterval(()=>say('Heartbeat; sockets',sockets.size,'recordings',openFiles.size),60000);
+setInterval(()=>{
+ const feeds=Array.from(stats,([id,m])=>({id,connected:sockets.get(id)?.ws.readyState===WebSocket.OPEN,messages:m.messages,prices:m.prices,opens:m.opens,closes:m.closes,lastMessage:m.lastMessage,lastPrice:m.lastPrice,lastError:m.lastError}));
+ say('Heartbeat; sockets',sockets.size,'recordings',openFiles.size,JSON.stringify(feeds));
+ write({event_type:'feed_health',feeds});
+},60000);
 function shutdown(){say('Stopping');for(const state of sockets.values())state.ws.terminate();for(const rec of openFiles.values())rec.gzip.end();setTimeout(()=>process.exit(0),1000);}
 process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
 process.on('uncaughtException',err=>{say('Fatal:',err.stack);process.exit(1);});
