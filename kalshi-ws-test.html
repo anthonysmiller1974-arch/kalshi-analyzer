@@ -18,10 +18,10 @@
 <dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Trade events</dt><dd id="trades">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
 <button id="start">Start test</button>
 <button id="stop" disabled>Stop</button>
-<button id="save" disabled>Save log</button>
+<button id="save" disabled>Save summary</button> <button id="gzip">Save full gzip</button> <button id="raw">Save raw JSON</button>
 </section>
 <section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
-<p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Early connection test: discovery begins five minutes before handover. Start recording before that point and continue two minutes after handover.</p>
+<p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Early connection test: discovery begins five minutes before handover. Start recording before that point and continue two minutes after handover. Stop, then Save summary for a small upload; full gzip and raw JSON are optional.</p>
 </main>
 <script src="kalshi-worker-config.js"></script>
 <script>
@@ -32,16 +32,49 @@
   const logLines = [];
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
   function log(message) { logLines.unshift(new Date().toISOString() + '  ' + message); logLines.length = Math.min(logLines.length,14); $('log').textContent = logLines.slice(0, 14).join('\n'); }
+  function download(blob,kind,ext) {
+    const url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.href=url; a.download='kalshi-ws-'+kind+'-'+(selectedTicker||'kalshi')+'-'+new Date().toISOString().replace(/[:.]/g,'-')+ext;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }
+  function metadata() {
+    return {source:'Kalshi WebSocket test page',market_ticker:selectedTicker,market_tickers:[...marketsSeen],capture_started_at:captureStartedAt,exported_at:new Date().toISOString(),message_count:capturedEvents.length,stopped};
+  }
   function saveLog() {
-    if (!capturedEvents.length) return;
-    const exportData = {source:'Kalshi WebSocket test page', market_ticker:selectedTicker, market_tickers:marketsSeen, capture_started_at:captureStartedAt, exported_at:new Date().toISOString(), message_count:capturedEvents.length, events:capturedEvents};
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], {type:'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const safeTicker = (selectedTicker || 'kalshi').replace(/[^A-Za-z0-9_-]/g, '_');
-    a.href = url; a.download = 'kalshi-ws-log-' + safeTicker + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    log('Saved ' + capturedEvents.length + ' captured messages as JSON');
+    if(!capturedEvents.length)return;
+    const groups={}, timeline=[], sequences={};
+    for(const e of capturedEvents){
+      const connection=e.connection|| (e.event_type.startsWith('early_probe')?'early_probe':'primary');
+      const key=(e.market_ticker||'unknown')+'|'+connection;
+      const g=groups[key]||=( {market_ticker:e.market_ticker||null,connection,counts:{},first:{},last:{},sequence_checks:{},snapshots:[]} );
+      const t=e.event_type; g.counts[t]=(g.counts[t]||0)+1;
+      let p=null; if(e.raw)try{p=JSON.parse(e.raw)}catch{}
+      const sample={received_at:e.received_at,exchange_ts_ms:p?.msg?.ts_ms??null,sending_ts_ms:p?.sending_ts_ms??null,seq:p?.seq??null};
+      if(!g.first[t])g.first[t]={...sample,raw:e.raw}; g.last[t]=sample;
+      if(t==='orderbook_snapshot'){
+        g.snapshots.push({...sample,market_id:p?.msg?.market_id,clock:p?.msg?.clock,yes_levels:p?.msg?.yes_dollars_fp?.length??null,no_levels:p?.msg?.no_dollars_fp?.length??null});
+      }
+      if(t==='subscribed'){for(const k of Object.keys(sequences))if(k.startsWith(key+'|'))delete sequences[k];}
+      if(Number.isInteger(p?.seq)&&p.sid!=null){
+        const sk=key+'|'+p.sid, q=g.sequence_checks[p.sid]||={observed:0,missing_between_observed:0,nonincreasing:0};
+        q.observed++; const prev=sequences[sk];
+        if(prev!=null){if(p.seq>prev+1)q.missing_between_observed+=p.seq-prev-1;else if(p.seq<=prev)q.nonincreasing++;}
+        sequences[sk]=p.seq;
+      }
+      if(!['orderbook_delta','trade','ticker'].includes(t))timeline.push(e);
+    }
+    download(new Blob([JSON.stringify({...metadata(),format:'diagnostic-summary-v1',groups,timeline},null,2)],{type:'application/json'}),'summary','.json');
+    log('Saved diagnostic summary');
+  }
+  async function saveFull(compressed){
+    if(!capturedEvents.length){log('No recording to save');return;}
+    if(!stopped){log('Stop recording before saving full data');return;}
+    try{
+      if(compressed&&!window.CompressionStream){log('Gzip unsupported; use Save raw JSON');return;}
+      const blob=new Blob([JSON.stringify({...metadata(),events:capturedEvents})],{type:'application/json'});
+      if(compressed){const packed=await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();download(packed,'full','.json.gz');log('Saved gzip: '+packed.size+' bytes');}
+      else{download(blob,'log','.json');log('Saved raw JSON');}
+    }catch(e){log('Export failed: '+e.message);}
   }
   function stopSocket() { generation++; clearTimeout(timer); clearTimeout(probeTimer); if(probe){probe.close(1000,'Test stopped');probe=null;} probeTicker=''; stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
@@ -66,8 +99,8 @@
       if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields: ' + Object.keys(markets[0] || {}).join(', '));
       if (stopped || run !== generation) return;
       if (market.ticker === selectedTicker && ws && ws.readyState < 2) { timer = setTimeout(() => connect(run), 500); return; }
-      if(probe && probeTicker===market.ticker){ const p=probe; setTimeout(()=>{if(probe===p){probe=null;p.close(1000,'Primary connection established');}},10000); }
-      const previous = ws; ws = null; if (previous) previous.close(1000,'Rollover');
+      if(probe && probeTicker===market.ticker){ const p=probe; setTimeout(()=>{if(probe===p){capturedEvents.push({received_at:new Date().toISOString(),event_type:'early_probe_retired',market_ticker:market.ticker,reason:'Scheduled primary overlap ended'});probe=null;p.close(1000,'Primary connection established');}},10000); }
+      const previous = ws; ws = null; if (previous) {capturedEvents.push({received_at:new Date().toISOString(),event_type:'primary_retired',market_ticker:selectedTicker,reason:'Rollover or reconnect'});previous.close(1000,'Rollover');}
       if (!marketsSeen.includes(market.ticker)) marketsSeen.push(market.ticker);
       capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time});
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
@@ -137,6 +170,8 @@
   $('start').addEventListener('click', start);
   $('stop').addEventListener('click', stopSocket);
   $('save').addEventListener('click', saveLog);
+  $('gzip').addEventListener('click',()=>saveFull(true));
+  $('raw').addEventListener('click',()=>saveFull(false));
 })();
 </script>
 </body>
