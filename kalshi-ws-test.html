@@ -15,19 +15,19 @@
 <p class="muted">Separate diagnostic page. It does not change or write to the analyzer. Read-only: automatically follows BTC 15-minute contracts across close.</p>
 <section>
 <div id="status" class="status">Ready — tap Start test</div>
-<dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
+<dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Trade events</dt><dd id="trades">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
 <button id="start">Start test</button>
 <button id="stop" disabled>Stop</button>
 <button id="save" disabled>Save log</button>
 </section>
 <section><strong>Latest messages</strong><pre id="log">No messages yet.</pre></section>
-<p class="muted">A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Leave this page open for up to a minute if the market is quiet.</p>
+<p class="muted">Trade messages record executions, while order-book deltas record bid changes. The test captures both with phone receive times for comparison. A successful connection alone is not proof of a live feed. Look for the order-book delta or ticker counters to increase. Leave this page open for up to a minute if the market is quiet.</p>
 </main>
 <script src="kalshi-worker-config.js"></script>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  let probeTimer = null, probe = null, probeTicker = '', probeClose = 0, timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
+  let probeTimer = null, probe = null, probeTicker = '', probeClose = 0, timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0, tradeCount = 0;
   let capturedEvents = [], selectedTicker = '', captureStartedAt = null;
   const logLines = [];
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
@@ -45,9 +45,9 @@
   }
   function stopSocket() { generation++; clearTimeout(timer); clearTimeout(probeTimer); if(probe){probe.close(1000,'Test stopped');probe=null;} probeTicker=''; stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
-    stopSocket(); stopped = false; total = deltaCount = tickerCount = 0;
+    stopSocket(); stopped = false; total = deltaCount = tickerCount = tradeCount = 0;
     capturedEvents = []; marketsSeen = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
-    $('count').textContent = '0'; $('deltas').textContent = '0'; $('tickers').textContent = '0'; $('last').textContent = '—'; $('log').textContent = 'Starting…';
+    $('count').textContent = '0'; $('deltas').textContent = '0'; $('tickers').textContent = '0'; $('trades').textContent = '0'; $('last').textContent = '—'; $('log').textContent = 'Starting…';
     $('start').disabled = true; $('stop').disabled = false; status('Finding the current open BTC 15-minute market…');
     await connect(generation);
   }
@@ -82,9 +82,9 @@
         if (stopped || run !== generation || ws !== socket) return;
         $('socket').textContent = 'Connected';
         status('Connected to Worker — subscribing to Kalshi events…', 'good');
-        const command = {id:1, cmd:'subscribe', params:{channels:['orderbook_delta','ticker'], market_tickers:[market.ticker]}};
+        const command = {id:1, cmd:'subscribe', params:{channels:['orderbook_delta','ticker','trade'], market_tickers:[market.ticker]}};
         socket.send(JSON.stringify(command));
-        log('Sent subscription for orderbook_delta + ticker');
+        log('Sent subscription for orderbook_delta + ticker + trade');
       });
       ws.addEventListener('message', event => {
         if (stopped || run !== generation || ws !== socket) return;
@@ -96,6 +96,7 @@
         $('save').disabled = false;
         if (String(type).includes('orderbook_delta')) { deltaCount++; $('deltas').textContent = String(deltaCount); }
         if (String(type).includes('ticker')) { tickerCount++; $('tickers').textContent = String(tickerCount); }
+        if (type === 'trade') { tradeCount++; $('trades').textContent = String(tradeCount); }
         const raw = typeof event.data === 'string' ? event.data : '[non-text message]';
         log('RECEIVED ' + type + ': ' + raw.slice(0, 1000));
         if (deltaCount || tickerCount) status('LIVE EVENTS RECEIVED — Kalshi feed is reaching this page.', 'good');
@@ -126,7 +127,7 @@
       record('early_probe_selected',{market_status:next.status,close_time:next.close_time});
       const p=new WebSocket(base.replace(/^https:/,'wss:').replace(/^http:/,'ws:')+'/ws/kalshi?ticker='+encodeURIComponent(next.ticker)); probe=p;
       const valid=()=>!stopped&&run===generation&&probe===p;
-      p.onopen=()=>{if(!valid())return;record('early_probe_open');p.send(JSON.stringify({id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker'],market_tickers:[next.ticker]}}));};
+      p.onopen=()=>{if(!valid())return;record('early_probe_open');p.send(JSON.stringify({id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker','trade'],market_tickers:[next.ticker]}}));};
       p.onmessage=e=>{if(!valid())return;let m;try{m=JSON.parse(e.data)}catch{};record(m?.type||'unclassified',{raw:e.data,connection:'early_probe'});if(m?.type==='error'){p.close();} log('Early probe: '+(m?.type||'message'));};
       p.onerror=()=>{if(valid())record('early_probe_error');};
       p.onclose=e=>{if(!valid())return;record('early_probe_close',{code:e.code,reason:e.reason,was_clean:e.wasClean});probe=null;if(Date.now()<close+10000)probeTimer=setTimeout(()=>earlyProbe(run,market),1000);};
