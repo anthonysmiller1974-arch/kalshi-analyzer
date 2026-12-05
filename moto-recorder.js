@@ -61,7 +61,7 @@ function write(event){
  if(stopping)return;
  const ms=Date.now(),slot=windowStart(ms);
  if(lastSlot!==null&&slot!==lastSlot){
-  for(const [key,rec] of openFiles){if(key!==slot){openFiles.delete(key);closing=closing.then(()=>finalize(rec)).then(()=>excerptFor(slot));}}
+  for(const [key,rec] of openFiles){if(key!==slot){openFiles.delete(key);closing=closing.then(()=>finalize(rec)).then(()=>excerptFor(slot-900000));}}
  }
  lastSlot=slot;
  let rec=openFiles.get(slot);
