@@ -27,7 +27,7 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  let timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
+  let probeTimer = null, probe = null, probeTicker = '', probeClose = 0, timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
   let capturedEvents = [], selectedTicker = '', captureStartedAt = null;
   const logLines = [];
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
@@ -43,7 +43,7 @@
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     log('Saved ' + capturedEvents.length + ' captured messages as JSON');
   }
-  function stopSocket() { generation++; clearTimeout(timer); stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
+  function stopSocket() { generation++; clearTimeout(timer); clearTimeout(probeTimer); if(probe){probe.close(1000,'Test stopped');probe=null;} probeTicker=''; stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
     stopSocket(); stopped = false; total = deltaCount = tickerCount = 0;
     capturedEvents = []; marketsSeen = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
@@ -66,11 +66,13 @@
       if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields: ' + Object.keys(markets[0] || {}).join(', '));
       if (stopped || run !== generation) return;
       if (market.ticker === selectedTicker && ws && ws.readyState < 2) { timer = setTimeout(() => connect(run), 500); return; }
+      if(probe && probeTicker===market.ticker){ const p=probe; setTimeout(()=>{if(probe===p){probe=null;p.close(1000,'Primary connection established');}},10000); }
       const previous = ws; ws = null; if (previous) previous.close(1000,'Rollover');
       if (!marketsSeen.includes(market.ticker)) marketsSeen.push(market.ticker);
       capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time});
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
       selectedTicker = market.ticker;
+      clearTimeout(probeTimer); probeTimer=setTimeout(()=>earlyProbe(run,market),Math.max(0,Date.parse(market.close_time)-Date.now()-60000));
       log('Selected market ' + market.ticker);
       const wsUrl = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws/kalshi?ticker=' + encodeURIComponent(market.ticker);
       const socket = new WebSocket(wsUrl); ws = socket;
@@ -104,6 +106,32 @@
     } catch (error) {
       if (stopped || run !== generation) return; status('Lookup retry: ' + error.message, 'bad'); log('ERROR: ' + error.message); capturedEvents.push({received_at:new Date().toISOString(),event_type:'lookup_error',error:error.message}); timer = setTimeout(() => connect(run), 500);
     }
+  }
+  async function earlyProbe(run, market) {
+    if(stopped || run!==generation) return;
+    const close=Date.parse(market.close_time), nextClose=close+900000;
+    if(Date.now()>close+10000) return;
+    const base=window.KALSHI_PROXY_URL;
+    const record=(event_type,extra={})=>{capturedEvents.push({received_at:new Date().toISOString(),event_type,market_ticker:probeTicker,...extra});$('save').disabled=false;};
+    try {
+      const response=await fetch(base+'/markets?series_ticker=KXBTC15M&limit=1000',{cache:'no-store'});
+      if(!response.ok) throw Error('HTTP '+response.status);
+      const data=await response.json();
+      if(stopped || run!==generation) return;
+      const next=(data.markets||[]).find(m=>m.ticker.startsWith('KXBTC15M-')&&Date.parse(m.close_time)===nextClose);
+      if(!next) throw Error('Next contract not listed');
+      if(probe && probe.readyState<2) return;
+      probeTicker=next.ticker; probeClose=nextClose;
+      if(!marketsSeen.includes(next.ticker)) marketsSeen.push(next.ticker);
+      record('early_probe_selected',{market_status:next.status,close_time:next.close_time});
+      const p=new WebSocket(base.replace(/^https:/,'wss:').replace(/^http:/,'ws:')+'/ws/kalshi?ticker='+encodeURIComponent(next.ticker)); probe=p;
+      const valid=()=>!stopped&&run===generation&&probe===p;
+      p.onopen=()=>{if(!valid())return;record('early_probe_open');p.send(JSON.stringify({id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker'],market_tickers:[next.ticker]}}));};
+      p.onmessage=e=>{if(!valid())return;let m;try{m=JSON.parse(e.data)}catch{};record(m?.type||'unclassified',{raw:e.data,connection:'early_probe'});if(m?.type==='error'){p.close();} log('Early probe: '+(m?.type||'message'));};
+      p.onerror=()=>{if(valid())record('early_probe_error');};
+      p.onclose=e=>{if(!valid())return;record('early_probe_close',{code:e.code,reason:e.reason,was_clean:e.wasClean});probe=null;if(Date.now()<close+10000)probeTimer=setTimeout(()=>earlyProbe(run,market),1000);};
+      log('Early subscription attempt: '+next.ticker);
+    }catch(e){if(stopped||run!==generation)return;record('early_probe_lookup_error',{error:e.message});probeTimer=setTimeout(()=>earlyProbe(run,market),1000);}
   }
   $('start').addEventListener('click', start);
   $('stop').addEventListener('click', stopSocket);
