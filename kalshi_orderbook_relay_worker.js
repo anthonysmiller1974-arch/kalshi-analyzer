@@ -611,7 +611,7 @@ async function proxyKalshiWebSocket(request, env, ticker) {
         const command = JSON.parse(event.data);
         const requestedMarkets = command && command.params && command.params.market_tickers;
         const channels = command && command.params && command.params.channels;
-        const allowedChannels = new Set(["orderbook_delta", "ticker"]);
+        const allowedChannels = new Set(["orderbook_delta", "ticker", "trade"]);
         const isAllowedSubscribe = command && command.cmd === "subscribe" &&
           Array.isArray(channels) && channels.length >= 1 &&
           channels.every(channel => allowedChannels.has(channel)) &&
