@@ -12,7 +12,7 @@
 <body>
 <main>
 <h1>Kalshi live WebSocket test</h1>
-<p class="muted">Separate diagnostic page. It does not change or write to the analyzer. Read-only: subscribes to one currently open BTC 15-minute market.</p>
+<p class="muted">Separate diagnostic page. It does not change or write to the analyzer. Read-only: automatically follows BTC 15-minute contracts across close.</p>
 <section>
 <div id="status" class="status">Ready — tap Start test</div>
 <dl><dt>Market</dt><dd id="market">Not selected</dd><dt>WebSocket</dt><dd id="socket">Not connected</dd><dt>Messages received</dt><dd id="count">0</dd><dt>Order-book deltas</dt><dd id="deltas">0</dd><dt>Ticker updates</dt><dd id="tickers">0</dd><dt>Last event</dt><dd id="last">—</dd></dl>
@@ -27,14 +27,14 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  let ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
+  let timer = null, generation = 0, marketsSeen = [], ws = null, stopped = true, total = 0, deltaCount = 0, tickerCount = 0;
   let capturedEvents = [], selectedTicker = '', captureStartedAt = null;
   const logLines = [];
   function status(message, kind) { $('status').textContent = message; $('status').className = 'status ' + (kind || ''); }
-  function log(message) { logLines.unshift(new Date().toISOString() + '  ' + message); $('log').textContent = logLines.slice(0, 14).join('\n'); }
+  function log(message) { logLines.unshift(new Date().toISOString() + '  ' + message); logLines.length = Math.min(logLines.length,14); $('log').textContent = logLines.slice(0, 14).join('\n'); }
   function saveLog() {
     if (!capturedEvents.length) return;
-    const exportData = {source:'Kalshi WebSocket test page', market_ticker:selectedTicker, capture_started_at:captureStartedAt, exported_at:new Date().toISOString(), message_count:capturedEvents.length, events:capturedEvents};
+    const exportData = {source:'Kalshi WebSocket test page', market_ticker:selectedTicker, market_tickers:marketsSeen, capture_started_at:captureStartedAt, exported_at:new Date().toISOString(), message_count:capturedEvents.length, events:capturedEvents};
     const blob = new Blob([JSON.stringify(exportData, null, 2)], {type:'application/json'});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -43,12 +43,16 @@
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     log('Saved ' + capturedEvents.length + ' captured messages as JSON');
   }
-  function stopSocket() { stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
+  function stopSocket() { generation++; clearTimeout(timer); stopped = true; if (ws) { try { ws.close(1000, 'Test stopped'); } catch {} ws = null; } $('socket').textContent = 'Closed'; $('start').disabled = false; $('stop').disabled = true; }
   async function start() {
     stopSocket(); stopped = false; total = deltaCount = tickerCount = 0;
-    capturedEvents = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
+    capturedEvents = []; marketsSeen = []; selectedTicker = ''; captureStartedAt = new Date().toISOString(); $('save').disabled = true;
     $('count').textContent = '0'; $('deltas').textContent = '0'; $('tickers').textContent = '0'; $('last').textContent = '—'; $('log').textContent = 'Starting…';
     $('start').disabled = true; $('stop').disabled = false; status('Finding the current open BTC 15-minute market…');
+    await connect(generation);
+  }
+  async function connect(run) {
+    if (stopped || run !== generation) return;
     try {
       const base = window.KALSHI_PROXY_URL;
       if (!base) throw new Error('Worker URL is missing from kalshi-worker-config.js');
@@ -60,27 +64,33 @@
       const market = markets.filter(m => m && typeof m.ticker === 'string' && m.ticker.startsWith('KXBTC15M-') && Number.isFinite(Date.parse(m.close_time)) && Date.parse(m.close_time) > now && (!m.open_time || !Number.isFinite(Date.parse(m.open_time)) || Date.parse(m.open_time) <= now) && (!m.status || ['open','active'].includes(String(m.status).toLowerCase())))
         .sort((a,b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
       if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields: ' + Object.keys(markets[0] || {}).join(', '));
+      if (stopped || run !== generation) return;
+      if (market.ticker === selectedTicker && ws && ws.readyState < 2) { timer = setTimeout(() => connect(run), 500); return; }
+      const previous = ws; ws = null; if (previous) previous.close(1000,'Rollover');
+      if (!marketsSeen.includes(market.ticker)) marketsSeen.push(market.ticker);
+      capturedEvents.push({received_at:new Date().toISOString(),event_type:'market_selected',market_ticker:market.ticker,close_time:market.close_time});
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
       selectedTicker = market.ticker;
       log('Selected market ' + market.ticker);
       const wsUrl = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws/kalshi?ticker=' + encodeURIComponent(market.ticker);
-      ws = new WebSocket(wsUrl);
+      const socket = new WebSocket(wsUrl); ws = socket;
+      timer = setTimeout(() => connect(run), Math.max(100, Date.parse(market.close_time)-Date.now()+100));
       $('socket').textContent = 'Connecting…';
       ws.addEventListener('open', () => {
-        if (stopped) return;
+        if (stopped || run !== generation || ws !== socket) return;
         $('socket').textContent = 'Connected';
         status('Connected to Worker — subscribing to Kalshi events…', 'good');
         const command = {id:1, cmd:'subscribe', params:{channels:['orderbook_delta','ticker'], market_tickers:[market.ticker]}};
-        ws.send(JSON.stringify(command));
+        socket.send(JSON.stringify(command));
         log('Sent subscription for orderbook_delta + ticker');
       });
       ws.addEventListener('message', event => {
-        if (stopped) return;
+        if (stopped || run !== generation || ws !== socket) return;
         total++; $('count').textContent = String(total); $('last').textContent = new Date().toLocaleTimeString();
         let parsed;
         try { parsed = JSON.parse(event.data); } catch { parsed = null; }
         const type = parsed && (parsed.type || parsed.msg && parsed.msg.type || parsed.channel) || 'unclassified';
-        capturedEvents.push({received_at:new Date().toISOString(), event_type:type, raw:typeof event.data === 'string' ? event.data : String(event.data)});
+        capturedEvents.push({received_at:new Date().toISOString(), event_type:type, market_ticker:market.ticker, raw:typeof event.data === 'string' ? event.data : String(event.data)});
         $('save').disabled = false;
         if (String(type).includes('orderbook_delta')) { deltaCount++; $('deltas').textContent = String(deltaCount); }
         if (String(type).includes('ticker')) { tickerCount++; $('tickers').textContent = String(tickerCount); }
@@ -89,10 +99,10 @@
         if (deltaCount || tickerCount) status('LIVE EVENTS RECEIVED — Kalshi feed is reaching this page.', 'good');
         else status('Messages arriving; checking event types…', 'good');
       });
-      ws.addEventListener('error', () => { $('socket').textContent = 'Error'; status('WebSocket error — see latest messages or browser/network restrictions.', 'bad'); log('WebSocket error event'); });
-      ws.addEventListener('close', event => { $('socket').textContent = 'Closed (' + event.code + ')'; if (!stopped) { status('Connection closed: ' + event.code + ' ' + event.reason, 'bad'); log('Socket closed ' + event.code + ' ' + event.reason); $('start').disabled = false; $('stop').disabled = true; } });
+      socket.addEventListener('error', () => { if (stopped || run !== generation || ws !== socket) return; capturedEvents.push({received_at:new Date().toISOString(),event_type:'socket_error',market_ticker:market.ticker}); $('socket').textContent = 'Error'; status('WebSocket error — see latest messages or browser/network restrictions.', 'bad'); log('WebSocket error event'); });
+      socket.addEventListener('close', event => { if (stopped || run !== generation || ws !== socket) return; capturedEvents.push({received_at:new Date().toISOString(),event_type:'socket_close',market_ticker:market.ticker,code:event.code,reason:event.reason}); $('socket').textContent = 'Closed (' + event.code + ')'; if (!stopped) { status('Connection closed: ' + event.code + ' ' + event.reason, 'bad'); log('Socket closed ' + event.code + ' ' + event.reason); clearTimeout(timer); timer = setTimeout(() => connect(run), 500); } });
     } catch (error) {
-      status('TEST FAILED: ' + error.message, 'bad'); log('ERROR: ' + error.message); $('socket').textContent = 'Not connected'; $('start').disabled = false; $('stop').disabled = true; stopped = true;
+      if (stopped || run !== generation) return; status('Lookup retry: ' + error.message, 'bad'); log('ERROR: ' + error.message); capturedEvents.push({received_at:new Date().toISOString(),event_type:'lookup_error',error:error.message}); timer = setTimeout(() => connect(run), 500);
     }
   }
   $('start').addEventListener('click', start);
