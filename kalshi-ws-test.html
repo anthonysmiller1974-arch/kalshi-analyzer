@@ -45,7 +45,7 @@
       const now = Date.now();
       const market = markets.filter(m => m && typeof m.ticker === 'string' && m.ticker.startsWith('KXBTC15M-') && Number.isFinite(Date.parse(m.close_time)) && Date.parse(m.close_time) > now && (!m.open_time || !Number.isFinite(Date.parse(m.open_time)) || Date.parse(m.open_time) <= now) && (!m.status || ['open','active'].includes(String(m.status).toLowerCase())))
         .sort((a,b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
-      if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields returned:  + Object.keys(markets[0] || {}).join(', ')');
+      if (!market) throw new Error('No currently active KXBTC15M market was returned. API fields: ' + Object.keys(markets[0] || {}).join(', '));
       $('market').textContent = market.ticker + ' (closes ' + new Date(market.close_time).toLocaleTimeString() + ')';
       log('Selected market ' + market.ticker);
       const wsUrl = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/ws/kalshi?ticker=' + encodeURIComponent(market.ticker);
