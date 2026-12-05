@@ -1268,6 +1268,17 @@ show();setInterval(sample,1000);
 <section id="lab328">
 <h2>Kalshi order book · V3.28 LAB</h2>
 <p>Independent read-only research. Existing predictions and live monitoring are unchanged. HTTPS hosting may still be blocked by Kalshi's cross-origin policy. A raw-JSON import is provided as a fallback, not as a live feed.</p>
+<section class="card" id="kalshi-ws-capture">
+<h2>Kalshi live event capture · WebSocket</h2>
+<p class="muted">Captures every message delivered by Kalshi's read-only order-book relay for the selected BTC 15-minute market. Each record includes browser receive time, monotonic receive time, source timestamp when present, and the untouched message. This is separate from analyzer calculations.</p>
+<label for="kalshi-ws-ticker">Market ticker</label>
+<input id="kalshi-ws-ticker" placeholder="KXBTC15M-..." autocomplete="off">
+<div class="row"><button id="kalshi-ws-start">Start event capture</button><button id="kalshi-ws-stop" disabled>Stop</button><button id="kalshi-ws-export" disabled>Export JSON</button></div>
+<p id="kalshi-ws-status" aria-live="polite">Not connected. Select the current market or enter its ticker.</p>
+<div class="grid"><div class="labmetric">Messages captured<b id="kalshi-ws-count">0</b></div><div class="labmetric">Connection<b id="kalshi-ws-state">STOPPED</b></div></div>
+<p class="muted" id="kalshi-ws-last">Waiting for first event.</p>
+<details><summary>Latest raw event</summary><pre id="kalshi-ws-raw" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font-size:11px">No event received.</pre></details>
+</section>
 <label for="lab328ticker">Current Kalshi market ticker</label>
 <input id="lab328ticker" placeholder="Start live monitoring, or paste KXBTC15M-... ticker" autocomplete="off">
 <div><button id="lab328detect">Use current market</button><button id="lab328fetch">Fetch book</button><button id="lab328auto">Auto refresh: OFF</button></div>
@@ -1309,6 +1320,69 @@ $('lab328detect').onclick=detect;$('lab328fetch').onclick=fetchBook;$('lab328tic
 $('lab328import').onclick=()=>{try{show(JSON.parse($('lab328json').value),'MANUAL IMPORT')}catch(e){status('JSON import error: '+e.message)}};
 $('lab328auto').onclick=()=>{if(timer){clearInterval(timer);timer=null;$('lab328auto').textContent='Auto refresh: OFF';return}if(!ticker()&&!detect())return;fetchBook();timer=setInterval(()=>{let t=$('marketname')?.textContent?.match(/KXBTC15M-[A-Z0-9-]+/i)?.[0];if(t&&t!==ticker()){$('lab328ticker').value=t;updateLink()}fetchBook()},10000);$('lab328auto').textContent='Auto refresh: 10s'};
 setInterval(()=>{if(!timer){let t=$('marketname')?.textContent?.match(/KXBTC15M-[A-Z0-9-]+/i)?.[0];if(t&&t!==lastTicker){lastTicker=t;if(!ticker()){$('lab328ticker').value=t;updateLink()}}}},2000);
+})();
+</script>
+<script>
+(()=>{'use strict';
+const $=id=>document.getElementById(id);
+const base=String(window.KALSHI_PROXY_URL||'https://kalshi-analyzer.anthonysmiller1974.workers.dev').replace(/^https:/,'wss:').replace(/\/$/,'');
+let ws=null,events=[],startedAt=null,flushTimer=null;
+const status=t=>{$('kalshi-ws-status').textContent=t};
+function getTicker(){
+ const typed=$('kalshi-ws-ticker').value.trim().toUpperCase();
+ if(/^KXBTC15M-[A-Z0-9-]+$/.test(typed))return typed;
+ const detected=$('marketname')?.textContent.match(/KXBTC15M-[A-Z0-9-]+/i)?.[0]?.toUpperCase();
+ if(detected){$('kalshi-ws-ticker').value=detected;return detected}
+ return '';
+}
+function setState(v){$('kalshi-ws-state').textContent=v;$('kalshi-ws-start').disabled=v==='CONNECTING'||v==='LIVE';$('kalshi-ws-stop').disabled=!(v==='CONNECTING'||v==='LIVE');$('kalshi-ws-export').disabled=!events.length}
+function stop(reason){
+ if(flushTimer){clearInterval(flushTimer);flushTimer=null}
+ if(ws){const old=ws;ws=null;try{old.close(1000,'Capture stopped')}catch{}}
+ setState('STOPPED');if(reason)status(reason);
+}
+function capture(m){
+ const wall=Date.now(),perf=performance.now();
+ const source=m.ts??m.timestamp??m.time??m.created_time??null;
+ const rec={receive_time:new Date(wall).toISOString(),receive_epoch_ms:wall,receive_monotonic_ms:Number(perf.toFixed(3)),source_timestamp:source,event_type:m.type||m.msg?.type||'unknown',message:m};
+ events.push(rec);
+ $('kalshi-ws-count').textContent=events.length.toLocaleString();
+ $('kalshi-ws-last').textContent='Last event: '+rec.event_type+' · received '+rec.receive_time+' · source time '+(source??'not supplied');
+ $('kalshi-ws-raw').textContent=JSON.stringify(rec,null,2);
+ $('kalshi-ws-export').disabled=false;
+}
+function start(){
+ if(ws&&[0,1].includes(ws.readyState))return;
+ const ticker=getTicker();if(!ticker){status('No valid BTC 15-minute ticker found. Start the main monitor or enter the ticker.');return}
+ events=[];$('kalshi-ws-count').textContent='0';$('kalshi-ws-raw').textContent='No event received.';$('kalshi-ws-last').textContent='Waiting for first event.';
+ startedAt=new Date().toISOString();setState('CONNECTING');status('Opening authenticated Kalshi relay for '+ticker+'…');
+ try{
+  const url=base+'/ws/kalshi?ticker='+encodeURIComponent(ticker);
+  const current=new WebSocket(url);ws=current;
+  current.onopen=()=>{
+   if(ws!==current)return;
+   current.send(JSON.stringify({id:1,cmd:'subscribe',params:{channels:['orderbook_delta','ticker'],market_tickers:[ticker]}}));
+   setState('LIVE');status('WebSocket open. Subscription requested for '+ticker+'. Waiting for Kalshi messages.');
+  };
+  current.onmessage=e=>{
+   if(ws!==current)return;
+   let m;try{m=JSON.parse(e.data)}catch{m={raw:e.data}}
+   capture(m);
+   if(m.type==='error'||m.msg?.type==='error')status('Kalshi returned an error message. See latest raw event.');
+  };
+  current.onerror=()=>{if(ws===current){setState('ERROR');status('WebSocket error. Check the worker deployment and market ticker.')}};
+  current.onclose=e=>{if(ws!==current)return;ws=null;setState('STOPPED');status('Connection closed ('+e.code+'). '+(e.reason||'No close reason supplied.'))};
+ }catch(e){setState('ERROR');status('Could not open WebSocket: '+e.message)}
+}
+$('kalshi-ws-start').addEventListener('click',start);
+$('kalshi-ws-stop').addEventListener('click',()=>stop('Capture stopped. '+events.length+' events are ready to export.'));
+$('kalshi-ws-export').addEventListener('click',()=>{
+ const payload={schema:'kalshi-live-event-capture-v1',market_ticker:getTicker(),started_at:startedAt,exported_at:new Date().toISOString(),event_count:events.length,events};
+ const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='kalshi-events-'+(getTicker()||'market')+'-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+const detected=$('marketname')?.textContent.match(/KXBTC15M-[A-Z0-9-]+/i)?.[0];if(detected)$('kalshi-ws-ticker').value=detected;
+window.addEventListener('beforeunload',()=>{if(ws)try{ws.close()}catch{}});
 })();
 </script>
 </body></html>
