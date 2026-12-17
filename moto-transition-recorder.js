@@ -1,20 +1,19 @@
 #!/usr/bin/env node
-// Moto G transition recorder v0.5, forked from working v0.3. Read-only. Node 20+ and npm package "ws".
+// Kalshi 15-minute market recorder. Read-only. Node 20+ and npm package "ws".
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), zlib=require('node:zlib');
 const WebSocket=require('ws');
 const BASE='https://kalshi-analyzer.anthonysmiller1974.workers.dev';
-const OUT=path.join(process.env.HOME||'.','kalshi-transition-recordings-v05');
+const OUT=path.join(process.env.HOME||'.','kalshi-full-market-recordings');
 fs.mkdirSync(OUT,{recursive:true});
 const sockets=new Map(); let current=null, next=null, lastDiscovery=0;
 const sources=[]; // External exchanges intentionally excluded; Kalshi BRTI is the reference.
 const openFiles=new Map();
 let stopping=false, closing=Promise.resolve(), lastSlot=null;
 const completed=new Set();
-// One compressed file per 15-minute market, containing its first and last 2 minutes.
-const stamp=ms=>new Date(ms).toISOString().replace(/[:.]/g,'-');
-const WINDOW_MS=900000, CAPTURE_MS=120000;
-function inCaptureWindow(ms){const offset=((ms%WINDOW_MS)+WINDOW_MS)%WINDOW_MS;return offset<CAPTURE_MS||offset>=WINDOW_MS-CAPTURE_MS;}
+// Files follow UTC market boundaries and use the scheduled close in the name.
+const WINDOW_MS=15*60*1000;
+const stamp=ms=>new Date(ms).toISOString().replace(/\.000Z$/,'Z').replace(/:/g,'-');
 function finalize(rec){
  return new Promise(resolve=>{
   rec.gzip.once('error',err=>{say('Gzip error',err.message);resolve();});
@@ -28,7 +27,7 @@ const stats=new Map();
 function stat(id){if(!stats.has(id))stats.set(id,{messages:0,prices:0,opens:0,closes:0,lastMessage:null,lastPrice:null,lastError:null});return stats.get(id);}
 const iso=()=>new Date().toISOString();
 const say=(...v)=>console.log(iso(),...v);
-function windowStart(ms){return Math.floor(ms/900000)*900000;}
+function windowStart(ms){return Math.floor(ms/WINDOW_MS)*WINDOW_MS;}
 function write(event){
  if(stopping)return;
  const ms=Date.now(),slot=windowStart(ms);
@@ -36,11 +35,10 @@ function write(event){
   for(const [key,rec] of openFiles){if(key!==slot){openFiles.delete(key);closing=closing.then(()=>finalize(rec));}}
  }
  lastSlot=slot;
- if(!inCaptureWindow(ms))return;
  let rec=openFiles.get(slot);
  if(!rec){
   let suffix=0,final,part;
-  do{const extra=suffix?'_restart'+suffix:'';final=path.join(OUT,'BTC-'+stamp(slot)+extra+'.jsonl.gz');part=final+'.part';suffix++;}while(fs.existsSync(final)||fs.existsSync(part));
+  do{const extra=suffix?'_restart'+suffix:'';final=path.join(OUT,'KXBTC15M_'+stamp(slot+WINDOW_MS)+'_close'+extra+'.jsonl.gz');part=final+'.part';suffix++;}while(fs.existsSync(final)||fs.existsSync(part));
   const stream=fs.createWriteStream(part,{flags:'wx'});
   const gzip=zlib.createGzip({level:1});gzip.pipe(stream);
   stream.on('error',err=>say('Recording file error',err.message));
@@ -143,7 +141,7 @@ async function pollBRTI(){
   }
   brtiSuccess=received;brtiError='';
   for(const t of brtiSeen.keys())if(t<received-600000)brtiSeen.delete(t);
- }catch(err){brtiError=String(err.message||err);if(inCaptureWindow(Date.now()))write({event_type:'brti_error',error:brtiError});}
+ }catch(err){brtiError=String(err.message||err);write({event_type:'brti_error',error:brtiError});}
  finally{brtiBusy=false;}
 }
 
