@@ -11,8 +11,20 @@ const sockets=new Map(); let current=null, next=null, lastDiscovery=0;
 const sources=[]; // External exchanges intentionally excluded; Kalshi BRTI is the reference.
 const openFiles=new Map();
 const liveClients=new Set();
+let liveMarketRow=null;
+const liveBookRows=new Map();
+let liveBRTIRow=null;
 const livePort=Number(process.env.KALSHI_DASHBOARD_PORT ?? 8787);
 const liveServer=http.createServer((req,res)=>{
+ if(req.method==='GET' && (req.url==='/'||req.url==='/live')){
+  const file=fs.createReadStream(path.join(__dirname,'kalshi-analyzer-dashboard.html'));
+  file.once('error',()=>res.writeHead(404).end('Dashboard HTML unavailable'));
+  file.once('open',()=>{
+   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+   file.pipe(res);
+  });
+  return;
+ }
  if(req.method!=='GET'||req.url!=='/live/events'){
   res.writeHead(404).end();
   return;
@@ -25,11 +37,55 @@ const liveServer=http.createServer((req,res)=>{
  }
  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
  res.write(': connected\n\n');
+ const marketTicker=liveMarketRow?.market_ticker;
+ if(liveMarketRow) res.write(liveMessage(liveMarketRow));
+ if(liveBRTIRow?.market_ticker===marketTicker && liveBRTIRow) res.write(liveMessage(liveBRTIRow));
+ const book=liveBookRows.get(marketTicker);
+ if(book){
+  const msg={market_ticker:marketTicker};
+  for(const side of ['yes','no']) msg[side+'_dollars_fp']=[...book[side]];
+  res.write(liveMessage({...book.row,raw:JSON.stringify({msg})}));
+ }
  liveClients.add(res);
  res.on('close',()=>liveClients.delete(res));
 });
 liveServer.on('error',err=>say('Local dashboard server error',err.message));
-function publishLive(line){
+const liveMessage=row=>'data: '+JSON.stringify(row)+'\n\n';
+function publishLive(row,line){
+ const ticker=row.market_ticker;
+ if(row.event_type==='market_selected'){
+  liveMarketRow=row;
+  for(const key of liveBookRows.keys()) if(key!==ticker && key!==next?.ticker) liveBookRows.delete(key);
+ }
+ if(row.event_type==='brti_value') liveBRTIRow=row;
+ if(['socket_open','socket_close'].includes(row.event_type)) liveBookRows.delete(ticker);
+ if(row.event_type==='orderbook_snapshot'){
+  const {msg}=JSON.parse(row.raw);
+  if(msg){
+   const book={row,yes:new Map(),no:new Map()};
+   for(const side of ['yes','no']){
+    const dollars=msg[side+'_dollars_fp'] ?? msg[side+'_dollars'];
+    for(const [p,q] of dollars ?? msg[side] ?? []){
+     const price=Math.round(Number(p)*(dollars?10000:100))/10000;
+     if(Number.isFinite(price)&&Number(q)>0) book[side].set(price,Number(q));
+    }
+   }
+   liveBookRows.set(ticker,book);
+  }
+ }
+ if(row.event_type==='orderbook_delta' && liveBookRows.has(ticker)){
+  const {msg}=JSON.parse(row.raw);
+  if(msg && (msg.side==='yes'||msg.side==='no')){
+   const levels=liveBookRows.get(ticker)[msg.side];
+   const price=Math.round(Number(msg.price_dollars ?? Number(msg.price)/100)*10000)/10000;
+   const delta=Number(msg.delta_fp ?? msg.delta);
+   if(Number.isFinite(price)&&Number.isFinite(delta)){
+    const qty=(levels.get(price)??0)+delta;
+    if(qty>0.000001) levels.set(price,qty);
+    else levels.delete(price);
+   }
+  }
+ }
  for(const res of liveClients){
   if(!res.write('data: '+line+'\n\n')){
    // Disconnect a slow browser so it can reconnect without stalling capture.
@@ -75,9 +131,10 @@ function write(event){
   rec={gzip,stream,slot,final,part,count:0};openFiles.set(slot,rec);
   say('Recording',path.basename(final));
  }
- const line=JSON.stringify({received_at:iso(),received_epoch_ms:ms,received_mono_ms:Number(process.hrtime.bigint()/1000000n),...event});
+ const row={received_at:iso(),received_epoch_ms:ms,received_mono_ms:Number(process.hrtime.bigint()/1000000n),...event};
+ const line=JSON.stringify(row);
  rec.gzip.write(line+'\n');
- publishLive(line);
+ publishLive(row,line);
  rec.count++;
 }
 function connect(id,url,subscription,marketTicker){
