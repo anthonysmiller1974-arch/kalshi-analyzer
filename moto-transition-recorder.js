@@ -3,12 +3,41 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), zlib=require('node:zlib');
 const WebSocket=require('ws');
+const http=require('node:http');
 const BASE='https://kalshi-analyzer.anthonysmiller1974.workers.dev';
 const OUT=path.join(process.env.HOME||'.','kalshi-full-market-recordings');
 fs.mkdirSync(OUT,{recursive:true});
 const sockets=new Map(); let current=null, next=null, lastDiscovery=0;
 const sources=[]; // External exchanges intentionally excluded; Kalshi BRTI is the reference.
 const openFiles=new Map();
+const liveClients=new Set();
+const livePort=Number(process.env.KALSHI_DASHBOARD_PORT ?? 8787);
+const liveServer=http.createServer((req,res)=>{
+ if(req.method!=='GET'||req.url!=='/live/events'){
+  res.writeHead(404).end();
+  return;
+ }
+ // The dashboard is served on this same local origin.
+ const origin=req.headers.origin;
+ if(origin && origin!==`http://127.0.0.1:${livePort}` && origin!==`http://localhost:${livePort}`){
+  res.writeHead(403).end();
+  return;
+ }
+ res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+ res.write(': connected\n\n');
+ liveClients.add(res);
+ res.on('close',()=>liveClients.delete(res));
+});
+liveServer.on('error',err=>say('Local dashboard server error',err.message));
+function publishLive(line){
+ for(const res of liveClients){
+  if(!res.write('data: '+line+'\n\n')){
+   // Disconnect a slow browser so it can reconnect without stalling capture.
+   res.destroy();
+   liveClients.delete(res);
+  }
+ }
+}
 let stopping=false, closing=Promise.resolve(), lastSlot=null;
 const completed=new Set();
 // Files follow UTC market boundaries and use the scheduled close in the name.
@@ -46,7 +75,9 @@ function write(event){
   rec={gzip,stream,slot,final,part,count:0};openFiles.set(slot,rec);
   say('Recording',path.basename(final));
  }
- rec.gzip.write(JSON.stringify({received_at:iso(),received_epoch_ms:ms,received_mono_ms:Number(process.hrtime.bigint()/1000000n),...event})+'\n');
+ const line=JSON.stringify({received_at:iso(),received_epoch_ms:ms,received_mono_ms:Number(process.hrtime.bigint()/1000000n),...event});
+ rec.gzip.write(line+'\n');
+ publishLive(line);
  rec.count++;
 }
 function connect(id,url,subscription,marketTicker){
@@ -145,6 +176,7 @@ async function pollBRTI(){
  finally{brtiBusy=false;}
 }
 
+liveServer.listen(livePort,'127.0.0.1',()=>say('Local event stream',liveServer.address().port));
 for(const src of sources)connect(src.id,src.url,src.sub);
 discover();pollBRTI();const discoveryTimer=setInterval(discover,10000);
 const brtiTimer=setInterval(pollBRTI,1000);
@@ -156,6 +188,8 @@ const heartbeatTimer=setInterval(()=>{
 async function shutdown(){
  if(stopping)return;
  stopping=true;say('Stopping cleanly');
+ for(const res of liveClients)res.end();
+ liveServer.close();
  clearInterval(discoveryTimer);clearInterval(heartbeatTimer);clearInterval(brtiTimer);
  for(const state of sockets.values()){state.ws.removeAllListeners();state.ws.terminate();}
  sockets.clear();
