@@ -1,0 +1,339 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kalshi BTC Analyzer</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#10151d;color:#e8edf4;font:14px system-ui,Arial}header{padding:14px;background:#1c2735;position:sticky;top:0;z-index:2}h2{margin:0;font-size:19px}small,.muted{color:#9aabbc}main{padding:10px;max-width:1100px;margin:auto}.panel{background:#1c2735;border-radius:9px;padding:12px;margin-bottom:10px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.block{background:#10151d;border:1px solid #354456;border-radius:7px;padding:10px;text-align:center}.block.active{border-color:#45c9a5}.value{font-size:17px;font-weight:bold;margin:7px 0}.row{display:flex;justify-content:space-between;gap:12px;margin:8px 0}.row span:last-child{text-align:right;overflow-wrap:anywhere}.yes{color:#45c9a5}.no{color:#ff7777}button{flex:1;padding:12px;font-weight:700;border-radius:7px;border:1px solid #50647b;background:#263b51;color:white}button:disabled{opacity:.45}canvas{width:100%;height:240px;background:#10151d;border-radius:6px;display:block}.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin:8px 0}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}.levels{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.levels td,.levels th{padding:5px;border-bottom:1px solid #354456;text-align:right}.levels td:first-child,.levels th:first-child{text-align:left}@media(max-width:450px){.cols{gap:6px}.panel{padding:10px}.levels{font-size:12px}.grid{gap:4px}.block{padding:7px}}
+</style></head><body><header><h2>Kalshi BTC Analyzer</h2><small id="status">Choose a recording</small></header><main><section class="panel"><div class="row"><label>Recording <input id="replay-file" type="file" accept=".gz,.jsonl,.ndjson"></label></div><div class="row"><label>Market <select id="replay-market" disabled></select></label><label>Chart window <select id="replay-window"><option value="10000">10 seconds</option><option value="30000">30 seconds</option><option value="120000">2 minutes</option><option value="900000">15 minutes</option></select></label></div><div class="row"><button id="replay-play" disabled>Play</button><button id="replay-restart" disabled>Restart</button></div><div class="row"><label>Playback position <input type="range" id="replay-seek" min="0" step="1" disabled></label><span id="replay-time"></span></div></section><section class="panel"><div class="row"><b>Market</b><span id="ticker">Waiting</span></div><div class="row"><b>Kalshi Market Target</b><span id="target">Waiting</span></div><div class="row"><b>Time Remaining</b><span id="clock">--:--</span></div><div class="row"><b>Kalshi BTC underlying (primary)</b><span id="brti">--</span></div><div class="row"><b>Kalshi distance to target</b><span id="distance">--</span></div><div class="row"><b>Kalshi target crossovers</b><span id="crossings">0 (this market, observed)</span></div><small>Market target and close time use recorded metadata. Checkpoints count observed BRTI movements.</small></section><section class="panel"><b>Six 2½-minute Checkpoints</b><div class="grid" id="blocks"></div></section><section class="panel"><b>Kalshi BTC reference and target</b><div class="legend"><span><i class="dot" style="background:#5cb5ff"></i>Kalshi index</span><span><i class="dot" style="background:#d8d8e6"></i>Target</span></div><canvas id="chart"></canvas><small>Both charts use recorded receive time and the same window.</small></section><section class="panel"><b>Kalshi contract prices</b><div class="row"><span>YES bid / ask <strong id="yes-quote">--</strong></span><span>NO bid / ask <strong id="no-quote">--</strong></span><span>Last YES trade <strong id="trade">--</strong></span></div><div class="legend"><span style="color:#68d9b1">YES book midpoint</span><span style="color:#ffbf63">Executed YES price</span></div><canvas id="contracts"></canvas></section><section class="panel"><div class="row"><b>Kalshi Order Book</b><span id="bookstatus">Waiting</span></div><div class="row"><b>Recorded deltas</b><span id="events">0</span></div><div class="cols"><div><b class="yes">YES bids</b><table class="levels"><thead><tr><th>Price</th><th>Qty</th></tr></thead><tbody id="yes"></tbody></table></div><div><b class="no">NO bids</b><table class="levels"><thead><tr><th>Price</th><th>Qty</th></tr></thead><tbody id="no"></tbody></table></div></div></section></main><script>
+
+'use strict';const $=id=>document.getElementById(id);const fmt=n=>Number.isFinite(n)?'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'--';const usd=n=>Number.isFinite(n)?(n>=0?'+':'-')+'$'+Math.abs(n).toFixed(2):'--';let market=null,prices={coinbase:null,kraken:null,kalshi:null},history=[],crossings=0,prevSign=null,blocks=Array.from({length:6},()=>({moves:0,up:0,down:0,rangeLow:Infinity,rangeHigh:-Infinity,last:null})),lastMarketKey='',lastTime=0;
+for(let i=0;i<6;i++){const d=document.createElement('div');d.className='block';d.id='block'+i;d.innerHTML='<b>Block '+(i+1)+'</b><div class="value">--</div><small>0 movements</small>'; $('blocks').appendChild(d)}
+function resetMarket(key){lastMarketKey=key;lastKalshiPoint=0;prices.kalshi=null;history=[];crossings=0;prevSign=null;lastTime=0;blocks=Array.from({length:6},()=>({moves:0,up:0,down:0,rangeLow:Infinity,rangeHigh:-Infinity,last:null}));$('crossings').textContent='0 (this market, observed)'}
+function targetValue(m){if(!m)return NaN;const n=Number(m.target);return Number.isFinite(n)&&n>1000?n:NaN}
+function checkpoint(t){if(!market?.closeTime)return -1;const end=Date.parse(market.closeTime);const start=end-15*60000;return t>=start&&t<end?Math.floor((t-start)/150000):-1}
+function onPrice(exchange,p,sourceTime){if(!Number.isFinite(p)||p<1000)return;const t=Number.isFinite(sourceTime)?sourceTime:Date.now();prices[exchange]=p;$(exchange==='kalshi'?'brti':exchange).textContent=fmt(p);history.push({t,exchange,p});while(history.length&&history[0].t<t-15*60000)history.shift();if(exchange==='kalshi'){const target=targetValue(market);$('distance').textContent=Number.isFinite(target)?usd(p-target):'--';if(Number.isFinite(target)){const sign=Math.sign(p-target);if(sign&&prevSign&&sign!==prevSign)crossings++;if(sign)prevSign=sign;$('crossings').textContent=crossings+' (observed)'}const i=checkpoint(t);if(i>=0&&market?.ticker){const b=blocks[i];if(b.last!==null&&b.last!==p){b.moves++;if(p>b.last)b.up++;else b.down++}b.last=p;b.rangeLow=Math.min(b.rangeLow,p);b.rangeHigh=Math.max(b.rangeHigh,p)}lastTime=t}}
+function drawBlocks(){const i=checkpoint(replayTime);for(let k=0;k<6;k++){const b=blocks[k],el=$('block'+k);el.classList.toggle('active',k===i);el.querySelector('.value').textContent=b.moves?b.up+'↑ '+b.down+'↓':'--';el.querySelector('small').textContent=b.moves+' changes'+(Number.isFinite(b.rangeLow)?' · $'+(b.rangeHigh-b.rangeLow).toFixed(2)+' range':'')}}
+let lastKalshiPoint=0;
+function draw(){const c=$('chart'),ratio=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*ratio)||c.height!==Math.round(h*ratio)){c.width=Math.round(w*ratio);c.height=Math.round(h*ratio)}const g=c.getContext('2d');g.setTransform(ratio,0,0,ratio,0,0);g.clearRect(0,0,w,h);const now=replayTime,span=elapsedWindow(),samples=history.filter(x=>x.t>=now-span),target=targetValue(market),values=samples.map(x=>x.p);if(Number.isFinite(target))values.push(target);if(!values.length){g.fillStyle='#9aabbc';g.fillText('Waiting for price data',12,25);return}let lo=Math.min(...values),hi=Math.max(...values),pad=Math.max(1,(hi-lo)*.12);lo-=pad;hi+=pad;const x=t=>34+(t-(now-span))/span*(w-42),y=v=>h-20-(v-lo)/(hi-lo)*(h-35);g.strokeStyle='#344251';g.lineWidth=1;for(let i=0;i<4;i++){const yy=15+i*(h-35)/3;g.beginPath();g.moveTo(0,yy);g.lineTo(w,yy);g.stroke()}if(Number.isFinite(target)){g.strokeStyle='#d8d8e6';g.setLineDash([5,5]);g.beginPath();g.moveTo(0,y(target));g.lineTo(w,y(target));g.stroke();g.setLineDash([])}for(const [exchange,color] of [['kalshi','#5cb5ff'],['coinbase','#45c9a5'],['kraken','#f4ae56']]){const a=samples.filter(z=>z.exchange===exchange);if(!a.length)continue;g.strokeStyle=color;g.lineWidth=1.8;g.beginPath();a.forEach((z,i)=>i?g.lineTo(x(z.t),y(z.p)):g.moveTo(x(z.t),y(z.p)));g.stroke()}g.fillStyle='#9aabbc';g.font='11px system-ui';g.fillText('$'+hi.toFixed(0),5,12);g.fillText('$'+lo.toFixed(0),5,h-4)}
+function clock(){if(market?.closeTime){const ms=Math.max(0,Date.parse(market.closeTime)-replayTime),s=Math.ceil(ms/1000);$('clock').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}drawBlocks();draw()}
+
+const recording = $('replay-file');
+const play = $('replay-play');
+const restart = $('replay-restart');
+const selector = $('replay-market');
+const seek = $('replay-seek');
+const book = { yes: new Map(), no: new Map() };
+let capture, cursor, replayTime = 0, frame = null, started, generation = 0;
+let ready = false, changes = 0, quotes = [], lastTrade = null, lastQuote = null;
+
+function showStatus(text) { $('status').textContent = text; }
+function stopPlayback() {
+  if (frame !== null) cancelAnimationFrame(frame);
+  frame = null;
+  play.textContent = 'Play';
+}
+function contractPrice(value) {
+  return value == null ? '--' : (value * 100).toFixed(1) + '¢';
+}
+function best(side) {
+  return book[side].size ? Math.max(...book[side].keys()) : null;
+}
+function recordQuote(t) {
+  const yes = ready ? best('yes') : null;
+  const no = ready ? best('no') : null;
+  const mid = yes === null || no === null ? null : (yes + 1 - no) / 2;
+  if (mid !== lastQuote) quotes.push({t, series:'book', value:mid});
+  lastQuote = mid;
+}
+function renderReplay() {
+  const time = new Date(replayTime);
+  $('replay-time').textContent = time.toISOString().slice(11,23) + ' UTC';
+  if (capture) seek.value = replayTime - capture.first;
+  $('bookstatus').textContent = ready ? 'Reconstructed from snapshot' : 'Waiting for snapshot';
+  $('events').textContent = changes.toLocaleString();
+  $('trade').textContent = contractPrice(lastTrade);
+  for (const side of ['yes','no']) {
+    const other = best(side === 'yes' ? 'no' : 'yes');
+    $(side+'-quote').textContent = contractPrice(best(side)) + ' / ' + contractPrice(other === null ? null : 1-other);
+    const rows = [...book[side]].sort((a,b)=>b[0]-a[0]).slice(0,12);
+    $(side).innerHTML = rows.map(([p,q])=>'<tr><td>'+contractPrice(p)+'</td><td>'+q.toLocaleString()+'</td></tr>').join('');
+  }
+  clock();
+  drawContractChart();
+}
+function elapsedWindow() {
+  return Number($('replay-window').value);
+}
+function drawContractChart() {
+  const canvas = $('contracts');
+  const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio,ratio);
+  const span = elapsedWindow();
+  const x = t => 34 + (t - replayTime + span) / span * (w - 42);
+  const y = p => 10 + (1-p)*(h-26);
+  ctx.font = '11px system-ui';
+  for (const p of [0,.25,.5,.75,1]) {
+    ctx.fillStyle = '#9aabbc';
+    ctx.fillText(p*100+'¢',1,y(p)+3);
+    ctx.strokeStyle = '#344251';
+    ctx.beginPath();
+    ctx.moveTo(34,y(p)); ctx.lineTo(w-8,y(p)); ctx.stroke();
+  }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(34,0,Math.max(0,w-42),h); ctx.clip();
+  for (const [series,color] of [['trade','#ffbf63'],['book','#68d9b1']]) {
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.beginPath();
+    let previous = null;
+    for (const point of quotes) {
+      if (point.series !== series) continue;
+      if (point.t >= replayTime-span) {
+        if (series === 'trade') {
+          ctx.fillRect(x(point.t)-1,y(point.value)-1,3,3);
+        } else if (previous?.value != null) {
+          ctx.moveTo(x(previous.t),y(previous.value));
+          ctx.lineTo(x(point.t),y(previous.value));
+          if (point.value !== null) ctx.lineTo(x(point.t),y(point.value));
+        }
+      }
+      previous = point;
+    }
+    if (series === 'book' && previous?.value != null) {
+      ctx.moveTo(x(previous.t),y(previous.value)); ctx.lineTo(x(replayTime),y(previous.value));
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function packet(row) {
+  return row.message ?? (typeof row.raw === 'string' ? JSON.parse(row.raw) : row.raw);
+}
+async function loadCapture(file, version) {
+  const stream = file.name.toLowerCase().endsWith('.gz') ?
+    file.stream().pipeThrough(new DecompressionStream('gzip')) : file.stream();
+  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  const data = {first:Infinity,last:-Infinity, events:[], markets:new Map(), preferred:null};
+  let pending = '', lineNumber = 0;
+  function accept(line) {
+    lineNumber++;
+    if (!line.trim()) return;
+    try {
+      const row = JSON.parse(line);
+      const t = row.received_epoch_ms ?? row.receivedAt;
+      if (!Number.isFinite(t)) return;
+      data.first = Math.min(data.first,t);
+      data.last = Math.max(data.last,t);
+      const type = row.event_type ?? row.message?.type;
+      if (type === 'brti_value' || type === 'external_price') {
+        const source = type === 'brti_value' ? 'kalshi' : String(row.source).toLowerCase();
+        if (source === 'kalshi') data.events.push({t,type:'price',source,p:Number(row.price_usd)});
+        return;
+      }
+      if (!['market_selected','socket_open','socket_close','orderbook_snapshot','orderbook_delta','trade'].includes(type)) return;
+      const msg = ['trade','orderbook_snapshot','orderbook_delta'].includes(type) ? packet(row)?.msg : null;
+      const ticker = msg?.market_ticker ?? row.market_ticker;
+      if (!ticker) return;
+      if (!data.markets.has(ticker)) data.markets.set(ticker,{ticker});
+      if (type === 'market_selected') {
+        const m = row.market_metadata ?? {};
+        data.markets.set(ticker,{ticker,closeTime:m.close_time,target:m.floor_strike_dollars ?? m.floor_strike ?? m.strike_price});
+        data.preferred = ticker;
+      } else {
+        data.events.push({t,type,ticker,msg});
+      }
+    } catch (error) {
+      throw Error('Line '+lineNumber+' · '+error.message);
+    }
+  }
+  try {
+    while (version === generation) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) accept(line);
+    }
+    if (version !== generation) return;
+    accept(pending);
+    if (!data.markets.size || !data.events.length) throw Error('No replayable market events found');
+    data.events.sort((a,b)=>a.t-b.t);
+    return data;
+  } finally {
+    await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+function clearBook() {
+  book.yes.clear(); book.no.clear(); ready = false;
+}
+function applyReplay(e) {
+  if (e.type === 'price') {
+    if (!Number.isFinite(e.p) || e.p < 1000) return;
+    onPrice(e.source,e.p,e.t);
+    if (e.source === 'kalshi') $('brti').textContent = fmt(e.p);
+    return;
+  }
+  if (e.ticker !== market.ticker) return;
+  const m = e.msg;
+  if (e.type === 'trade') {
+    const p = Number(m?.yes_price_dollars ?? (m?.yes_price == null ? NaN : Number(m.yes_price)/100));
+    if (Number.isFinite(p) && p >= 0 && p <= 1) {
+      lastTrade = p;
+      quotes.push({t:e.t,series:'trade',value:p});
+    }
+  } else if (e.type === 'socket_open' || e.type === 'socket_close') {
+    clearBook(); recordQuote(e.t);
+  } else if (e.type === 'orderbook_snapshot' && m) {
+    clearBook();
+    for (const side of ['yes','no']) {
+      const dollars = m[side+'_dollars_fp'] ?? m[side+'_dollars'];
+      for (const [p,q] of (dollars ?? m[side] ?? [])) {
+        const price = Math.round(Number(p)*(dollars ? 10000 : 100))/10000;
+        if (Number.isFinite(price) && Number(q)>0) book[side].set(price,Number(q));
+      }
+    }
+    ready = true;
+    recordQuote(e.t);
+  } else if (e.type === 'orderbook_delta' && m && ready && Object.hasOwn(book,m.side)) {
+    const p = Math.round(Number(m.price_dollars ?? Number(m.price)/100)*10000)/10000;
+    const delta = Number(m.delta_fp ?? m.delta);
+    if (!Number.isFinite(p) || !Number.isFinite(delta)) return;
+    const levels = book[m.side];
+    const q = (levels.get(p) ?? 0) + delta;
+    if (q > 0.000001) levels.set(p,q);
+    else levels.delete(p);
+    changes++;
+    recordQuote(e.t);
+  }
+}
+function advance(t) {
+  replayTime = Math.min(t,capture.last);
+  while (cursor < capture.events.length && capture.events[cursor].t <= replayTime) {
+    applyReplay(capture.events[cursor++]);
+  }
+  renderReplay();
+}
+function resetReplay(t = capture.first) {
+  stopPlayback();
+  market = capture.markets.get(selector.value);
+  resetMarket(market.ticker);
+  clearBook();
+  changes = cursor = 0; quotes = []; lastTrade = lastQuote = null;
+  for (const key of ['coinbase','kraken','brti','distance','clock']) $(key).textContent = '--';
+  $('ticker').textContent = market.ticker;
+  $('target').textContent = Number.isFinite(targetValue(market)) ? fmt(targetValue(market)) : 'Unavailable in recording';
+  advance(t);
+}
+function tick(now) {
+  advance(capture.first + now - started);
+  if (replayTime >= capture.last) {
+    stopPlayback(); showStatus('End of recording');
+  } else frame = requestAnimationFrame(tick);
+}
+play.onclick = () => {
+  if (frame !== null) { stopPlayback(); showStatus('Paused'); return; }
+  if (replayTime >= capture.last) resetReplay();
+  started = performance.now() - (replayTime-capture.first);
+  play.textContent = 'Pause';
+  showStatus('Playing at recorded speed');
+  frame = requestAnimationFrame(tick);
+};
+restart.onclick = selector.onchange = () => { resetReplay(); showStatus('Ready to play'); };
+seek.onchange = () => { resetReplay(capture.first+Number(seek.value)); showStatus('Paused'); };
+$('replay-window').onchange = () => { if (capture) renderReplay(); };
+window.addEventListener('resize',()=>{if(capture)renderReplay()});
+recording.onchange = async () => {
+  const version = ++generation;
+  stopPlayback();
+  capture = null;
+  selector.replaceChildren();
+  play.disabled = restart.disabled = selector.disabled = seek.disabled = true;
+  const file = recording.files[0];
+  if (!file) { showStatus('Choose a recording'); return; }
+  showStatus('Reading '+file.name);
+  try {
+    const loaded = await loadCapture(file,version);
+    if (version !== generation) return;
+    capture = loaded;
+    for (const ticker of capture.markets.keys()) selector.add(new Option(ticker,ticker));
+    selector.value = capture.preferred ?? capture.markets.keys().next().value;
+    seek.max = capture.last-capture.first;
+    play.disabled = restart.disabled = selector.disabled = seek.disabled = false;
+    resetReplay();
+    showStatus('Ready to play '+file.name);
+  } catch (error) {
+    if (version === generation) showStatus('Could not load recording · '+error.message);
+  }
+};
+
+
+// The live frame shares the replay renderer but has its own market and chart state.
+if (location.pathname === '/live') {
+  recording.closest('section').hidden = true;
+  const blocksPanel = $('blocks').closest('section');
+  const orderBookPanel = $('bookstatus').closest('section');
+  const chartPanel = $('chart').closest('section');
+  chartPanel.before(orderBookPanel);
+  blocksPanel.before(chartPanel, $('contracts').closest('section'));
+  document.querySelector('h2').textContent = 'Live Kalshi BTC';
+  chartPanel.querySelector('small').textContent = 'Charts share the recorder’s receive time.';
+  showStatus('Connecting to local recorder…');
+  const events = new EventSource('/live/events');
+  events.onopen = () => {
+    market = null;
+    clearBook();
+    $('ticker').textContent = 'Waiting for market';
+    $('brti').textContent = $('distance').textContent = $('target').textContent = $('clock').textContent = '--';
+    showStatus('Recorder connected · waiting for live data');
+  };
+  events.onerror = () => {
+    clearBook();
+    showStatus('Recorder disconnected · reconnecting');
+    if (market) renderReplay();
+  };
+  events.onmessage = ({data}) => {
+    const row = JSON.parse(data);
+    const type = row.event_type;
+    const t = row.received_epoch_ms;
+    if (type === 'market_selected') {
+      const m = row.market_metadata;
+      if (market?.ticker !== row.market_ticker) {
+        market = {ticker:row.market_ticker,closeTime:m.close_time,target:m.floor_strike_dollars ?? m.floor_strike ?? m.strike_price};
+        resetMarket(market.ticker);
+        clearBook();
+        changes = 0; quotes = []; lastTrade = lastQuote = null;
+        $('ticker').textContent = market.ticker;
+        $('target').textContent = fmt(targetValue(market));
+        $('brti').textContent = $('distance').textContent = '--';
+      }
+      return;
+    }
+    if (!market) return;
+    if (type === 'brti_value') {
+      if (row.market_ticker !== market.ticker) return;
+      applyReplay({t,type:'price',source:'kalshi',p:Number(row.price_usd)});
+      showStatus('BRTI received ' + new Date(t).toLocaleTimeString());
+    } else if (['socket_open','socket_close','orderbook_snapshot','orderbook_delta','trade'].includes(type)) {
+      const msg = packet(row)?.msg;
+      applyReplay({t,type,ticker:msg?.market_ticker ?? row.market_ticker,msg});
+    }
+  };
+  setInterval(() => {
+    if (!market) return;
+    replayTime = Date.now();
+    renderReplay();
+  }, 250);
+} else if (location.pathname === '/') {
+  const live = document.createElement('iframe');
+  live.title = 'Live Kalshi graph and order book';
+  live.style.cssText = 'width:100%;border:0;display:block';
+  live.onload = () => {
+    const root = live.contentDocument.body;
+    const fit = () => { live.style.height = root.offsetHeight + 'px'; };
+    new ResizeObserver(fit).observe(root);
+    fit();
+  };
+  live.src = '/live';
+  document.body.prepend(live);
+  document.querySelector('h2').textContent = 'Replay a recording';
+}
+</script></body></html>
